@@ -1,0 +1,41 @@
+---
+- name: PAM Vault Baseline Enforcement
+  hosts: pam_targets
+  become: yes
+  vars_files:
+    - ../vars/vault_secrets.yml
+
+  tasks:
+    - name: Ensure svc-deploy user exists
+      user:
+        name: svc-deploy
+        state: present
+        shell: /bin/bash
+
+    - name: Open Vault UI port in firewalld
+      firewalld:
+        port: 8200/tcp
+        permanent: yes
+        state: enabled
+        immediate: yes
+
+    - name: Open Flask dashboard port in firewalld
+      firewalld:
+        port: 5000/tcp
+        permanent: yes
+        state: enabled
+        immediate: yes
+
+    - name: Verify Vault is unsealed
+      uri:
+        url: "{{ vault_addr }}/v1/sys/health"
+        method: GET
+        ca_path: /home/user/pam-sim/vault-config/certs/ca.crt
+        status_code: 200
+      register: vault_health
+
+    - name: Assert Vault is not sealed
+      assert:
+        that: not vault_health.json.sealed
+        fail_msg: "VAULT IS SEALED — manual unseal required"
+        success_msg: "Vault is unsealed and healthy"

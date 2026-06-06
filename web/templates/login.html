@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>PAM Vault — Login</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #0d1117; color: #c9d1d9; font-family: monospace; display: flex; justify-content: center; align-items: center; height: 100vh; }
+    .box { background: #161b22; border: 1px solid #30363d; padding: 40px; width: 360px; border-radius: 8px; }
+    h2 { color: #58a6ff; margin-bottom: 24px; text-align: center; letter-spacing: 2px; }
+    label { font-size: 12px; color: #8b949e; display: block; margin-bottom: 4px; }
+    input { width: 100%; padding: 10px; background: #0d1117; border: 1px solid #30363d; color: #c9d1d9; border-radius: 4px; margin-bottom: 16px; font-family: monospace; }
+    button { width: 100%; padding: 10px; background: #238636; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-family: monospace; font-size: 14px; }
+    button:hover { background: #2ea043; }
+    .flash { background: #3d1f1f; border: 1px solid #f85149; color: #f85149; padding: 8px; border-radius: 4px; margin-bottom: 16px; font-size: 12px; }
+    .label { text-align: center; font-size: 11px; color: #484f58; margin-top: 20px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h2>⬡ PAM VAULT</h2>
+    {% with messages = get_flashed_messages() %}
+      {% if messages %}
+        <div class="flash">{{ messages[0] }}</div>
+      {% endif %}
+    {% endwith %}
+    <form method="POST">
+      <label>USERNAME</label>
+      <input type="text" name="username" autofocus>
+      <label>PASSWORD</label>
+      <input type="password" name="password">
+      <button type="submit">AUTHENTICATE</button>
+    </form>
+    <div class="label">Privileged Access Management Simulation</div>
+  </div>
+</body>
+</html>

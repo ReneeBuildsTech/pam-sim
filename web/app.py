@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+from flask import Flask, render_template, request, session, redirect, url_for, flash, jsonify
+from datetime import datetime
+from pathlib import Path
+import hvac
+
+app = Flask(__name__)
+app.secret_key = "REDACTED_FLASK_KEY"
+
+VAULT_ADDR  = "http://127.0.0.1:8200"
+ROOT_TOKEN  = "REDACTED_VAULT_ROOT_TOKEN"
+LOG_FILE    = Path.home() / "pam-sim/logs/access.log"
+
+def log_access(user, path):
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOG_FILE, "a") as f:
+        f.write(f"{datetime.now().isoformat()} user={user} path={path}\n")
+
+def get_vault_client(token):
+    return hvac.Client(url=VAULT_ADDR, token=token)
+
+@app.route("/", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        username = request.form["username"]
+        password = request.form["password"]
+        try:
+            result = hvac.Client(url=VAULT_ADDR).auth.userpass.login(
+                username=username, password=password
+            )
+            session["vault_token"] = result["auth"]["client_token"]
+            session["username"]    = username
+            return redirect(url_for("dashboard"))
+        except Exception:
+            flash("Invalid credentials")
+    return render_template("login.html")
+
+@app.route("/dashboard")
+def dashboard():
+    if "vault_token" not in session:
+        return redirect(url_for("login"))
+    client = get_vault_client(session["vault_token"])
+    accounts = []
+    try:
+        for path in ["pam/linux/", "pam/windows/"]:
+            mount, prefix = path.split("/", 1)
+            keys = client.secrets.kv.v2.list_secrets(
+                path=prefix, mount_point=mount
+            )["data"]["keys"]
+            for k in keys:
+                accounts.append({"path": path + k, "type": mount})
+    except Exception:
+        pass
+    linux   = sum(1 for a in accounts if a["type"] == "pam")
+    windows = sum(1 for a in accounts if a["type"] != "pam")
+    return render_template("dashboard.html", accounts=accounts,
+                           total=len(accounts), linux=linux, windows=windows)
+
+@app.route("/retrieve/<path:secret_path>")
+def retrieve(secret_path):
+    if "vault_token" not in session:
+        return jsonify({"error": "unauthorized"}), 401
+    try:
+        client = get_vault_client(session["vault_token"])
+        parts  = secret_path.split("/", 1)
+        secret = client.secrets.kv.v2.read_secret_version(
+            path=parts[1], mount_point=parts[0]
+        )["data"]["data"]
+        log_access(session["username"], secret_path)
+        return jsonify(secret)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=False)

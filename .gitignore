@@ -1,0 +1,14 @@
+vault-init.txt
+vault-data/
+ansible/vault-pass/
+*.env
+.env
+logs/
+*.log
+*.pyc
+__pycache__/
+*.retry
+vault-config/certs/
+vault-config/certs/*.key
+vault-config/certs/*.csr
+vault-config/certs/*.srl
