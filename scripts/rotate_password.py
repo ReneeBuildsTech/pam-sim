@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
 import hvac
+import os
 import secrets
 import string
 import subprocess
 import logging
 from datetime import date
 from pathlib import Path
+from dotenv import load_dotenv
 
 # ── Config ────────────────────────────────────────────────────────────────────
-VAULT_ADDR  = "https://127.0.0.1:8200"
-VAULT_TOKEN = "REDACTED_VAULT_ROOT_TOKEN"
-SECRET_PATH = "pam/data/linux/svc-deploy"
-LINUX_USER  = "svc-deploy"
-LOG_FILE    = Path.home() / "pam-sim/logs/rotation.log"
+load_dotenv()
+
+VAULT_ADDR    = os.getenv("VAULT_ADDR", "https://127.0.0.1:8200")
+VAULT_ROLE_ID = os.getenv("VAULT_ROLE_ID")
+VAULT_SECRET_ID = os.getenv("VAULT_SECRET_ID")
+VAULT_CACERT  = os.getenv("VAULT_CACERT", "/etc/vault.d/vault.crt")
+SECRET_PATH   = "pam/data/linux/svc-deploy"
+LINUX_USER    = "svc-deploy"
+LOG_FILE      = Path.home() / "pam-sim/logs/rotation.log"
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -48,9 +54,7 @@ def update_vault(client, password):
         }
     )
 
-
 import hashlib
-
 def append_tamper_safeguard(log_path):
     p = Path(log_path)
     if p.exists():
@@ -61,9 +65,18 @@ def append_tamper_safeguard(log_path):
 
 def main():
     try:
-        client = hvac.Client(url=VAULT_ADDR, token=VAULT_TOKEN, verify="/home/user/pam-sim/vault-config/certs/ca.crt")
+        if not VAULT_ROLE_ID or not VAULT_SECRET_ID:
+            raise RuntimeError(
+                "VAULT_ROLE_ID / VAULT_SECRET_ID not set — populate .env "
+                "(see .env.example) before running."
+            )
+
+        client = hvac.Client(url=VAULT_ADDR, verify=VAULT_CACERT)
+        client.auth.approle.login(role_id=VAULT_ROLE_ID, secret_id=VAULT_SECRET_ID)
+
         if not client.is_authenticated():
-            raise RuntimeError("Vault authentication failed")
+            raise RuntimeError("Vault AppRole authentication failed")
+
         new_password = generate_password()
         update_linux_password(LINUX_USER, new_password)
         update_vault(client, new_password)
