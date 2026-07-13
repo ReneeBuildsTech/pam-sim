@@ -14,3 +14,4 @@ vault-config/certs/*.csr
 vault-config/certs/*.srl
 backups/
 *.bak
+logs/terminal_command_history.txt
