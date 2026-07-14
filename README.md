@@ -1,17 +1,67 @@
-# PAM Simulation
-## Privileged Access Management — HashiCorp Vault · AppRole · Ansible · TLS · Python
+# P2 — PAM Simulation: Privileged Access Management
 
-> Part of the [ReneeBuilds Identity & Compliance Platform](https://reneebuilds.com) — a full-lifecycle identity security and compliance engineering portfolio targeting financial services, healthcare, and federal contracting environments.
+> **Portfolio context:** This project is part of the [ReneeBuilds Identity & Compliance Platform](https://reneebuilds.com).
+> Previous: [P1 — Keycloak IAM Lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) · Next: [P3 — Okta AWS SIEM Stage 2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2)
+> P2 establishes the privileged credential vaulting and session auditing layer that the broader platform's identity controls depend on. It is self-contained — no shared AWS infrastructure — and runs entirely on open-source tooling.
 
 ---
 
-## What This Project Is
+## Portfolio Summary
 
-This project simulates a production-grade Privileged Access Management (PAM) environment equivalent to CyberArk EPV or BeyondTrust Password Safe — built entirely on open-source tooling with zero vendor licensing.
+In regulated environments, the question is not whether privileged credentials exist — it is whether they are vaulted, rotated, and auditable. P2 answers all three: HashiCorp Vault stores privileged credentials behind AppRole machine identity, Ansible and Python orchestrate automated rotation with full playbook logging, a `script`-based session proxy captures every privileged SSH keystroke, and SHA-256 tamper-evident checksums prove the audit trail has not been modified since each rotation event. A Flask audit dashboard surfaces credential retrievals, rotation history, and session logs without exposing secrets to the UI layer.
 
-It solves the core PAM problem in regulated environments: **how do you protect privileged credentials, automate their rotation, and prove to an auditor that every access event was logged and tamper-evident?**
+This is a production-grade PAM architecture — equivalent to CyberArk EPV or BeyondTrust Password Safe — built entirely on open-source tooling with zero vendor licensing.
 
-The answer is implemented here in working code across five layers: credential vaulting, machine identity, automated rotation, session auditing, and tamper-evident log integrity.
+**Key capabilities:**
+- **Credential vaulting** — `svc-deploy` Linux service account credentials stored in Vault KV v2; versioned history; no plaintext on disk
+- **AppRole machine identity** — eliminates hardcoded root tokens; wrapped `secret_id` with 120-second TTL; `token_num_uses=10` automatic expiry
+- **Automated rotation** — Python and Ansible dual-path rotation; 24-character random passwords; every attempt logged regardless of outcome
+- **Tamper-evident audit trail** — SHA-256 checksum of `rotation.log` after every event; hash stored separately in `rotation.hash`
+- **Privileged session capture** — `session_proxy.sh` intercepts SSH via `script` utility; full keystroke and output stream forensic reconstruction
+- **Hardening verification** — `harden_check.sh` validates 12 security controls in a single automated pass; 12/12 PASS documented
+
+---
+
+## Threat Model
+
+**Adversary:** An insider threat or external attacker who has gained access to the RHEL 10 host and is attempting to extract privileged service account credentials, replay a stale session token, or tamper with the audit trail to cover lateral movement.
+
+**Attack vectors addressed:**
+- Plaintext credential exposure — eliminated by Vault KV v2 storage; no credentials on disk outside Vault backend
+- Root token abuse — eliminated by AppRole; no root token in any script, playbook, or environment variable
+- Stale token reuse — mitigated by `token_ttl=20m`, `token_max_ttl=30m`, `token_num_uses=10`
+- Wrapped secret interception — `secret_id` wrapped with 120-second TTL; unwrap window too short for intercept-and-replay
+- Audit trail tampering — SHA-256 checksum mismatch on `rotation.hash` is a tamper indicator; Vault audit device logs every API call
+
+**Detection boundary:** P2 detects and prevents unauthorized credential access at the Vault API layer. It does not integrate with a SIEM for real-time alerting — audit logs are local. Cross-platform correlation with Okta and CloudTrail events is available via the P3+ data lake in later platform projects.
+
+**Out of scope:** Network-layer intrusion detection, lateral movement beyond the RHEL 10 host, and Vault HA failover (documented in Known Limitations).
+
+---
+
+## Simulated Environment Scope
+
+> **CDE Boundary Definition** *(PCI DSS Req 12.5.2)*
+
+| Scope Element | Simulated Value | Production Equivalent |
+|---|---|---|
+| Privileged account | `svc-deploy` — Linux service account, `/sbin/nologin` shell | Production service accounts for CDE-adjacent automation |
+| Vault backend | Single-node file storage on RHEL 10 VM | Raft HA cluster with integrated storage; 3-node minimum |
+| Secret engine | KV v2 — static password rotation | Dynamic Secrets Engine — ephemeral SSH keys per session |
+| Auth method | AppRole — `role_id` + `secret_id` | AppRole + Vault Agent sidecar for containerized workloads |
+| TLS | Self-signed RSA-4096 CA + RSA-2048 server cert with SAN | PKI Secrets Engine issuing short-lived certificates |
+| Network boundary | localhost — `127.0.0.1:8200` | Vault behind internal load balancer; no public endpoint |
+| Session audit | `script` utility keystroke capture on RHEL 10 | CyberArk PSM — protocol-aware session recording with video replay |
+
+**Mock data:** `svc-deploy` is a real RHEL 10 service account created during deployment. Vault is seeded with an initial credential during provisioning. Rotation runs generate versioned KV history that serves as the primary demo artifact.
+
+```bash
+# Verify seeded credential and rotation history
+export VAULT_ADDR="https://127.0.0.1:8200"
+export VAULT_CACERT="$HOME/pam-sim/vault-config/certs/ca.crt"
+vault kv get -mount=secret svc-deploy/password
+vault kv metadata get -mount=secret svc-deploy/password
+```
 
 ---
 
@@ -20,6 +70,7 @@ The answer is implemented here in working code across five layers: credential va
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                    PAM SIMULATION STACK                         │
+│                      RHEL 10.2 · Hyper-V                        │
 │                                                                 │
 │  ┌─────────────────────┐    ┌──────────────────────────────┐   │
 │  │   HashiCorp Vault   │    │      Flask Audit Dashboard   │   │
@@ -57,170 +108,102 @@ Secrets:   Ansible Vault AES256 · .gitignore exclusions
 OS:        RHEL 10.2 · SELinux enforcing · firewalld
 ```
 
----
-
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Secret Management | HashiCorp Vault 1.x — KV v2 secrets engine |
-| Authentication | AppRole — wrapped secret_id, scoped policies |
-| Automation | Ansible 2.x — playbooks for rotation and baseline enforcement |
-| Scripting | Python 3.12 — hvac, requests, hashlib, subprocess |
-| Session Auditing | Bash — script utility keystroke capture proxy |
-| TLS | OpenSSL — RSA-4096 CA, RSA-2048 server cert, SAN |
-| Web Dashboard | Flask — credential retrieval, rotation history, session audit |
-| OS | RHEL 10.2 — SELinux enforcing, firewalld, systemd |
-| Credential Encryption | Ansible Vault AES256 |
-| Log Integrity | SHA-256 tamper-evident checksums |
+Compliance controls: PCI DSS v4.0 Req 7 · Req 8 · Req 10 · Req 12 · NIST AC-2 · AC-6 · AU-9 · AU-14 · IA-5 · SC-8 · SC-12 · SI-7
 
 ---
 
-## Enterprise Equivalents
+## Component Breakdown
 
-| This Project | Enterprise Product |
-|---|---|
-| HashiCorp Vault KV engine | CyberArk EPV, BeyondTrust Password Safe |
-| AppRole machine identity | CyberArk CPM service account authentication |
-| Ansible rotation playbooks | CyberArk CPM automated password rotation |
-| `session_proxy.sh` | CyberArk PSM privileged session management |
-| `audit_report.py` | CyberArk PTA threat analytics reporting |
-| `harden_check.sh` | CyberArk Hardening Guide compliance verification |
-
----
-
-## Project Structure
-
-```
-pam-sim/
-├── ansible/
-│   ├── inventory/
-│   │   └── hosts.ini               # Target host definitions
-│   ├── playbooks/
-│   │   ├── rotate_passwords.yml    # AppRole auth + credential rotation
-│   │   └── enforce_vault_baseline.yml  # Vault health + firewall enforcement
-│   └── vars/
-│       └── vault_secrets.yml       # AES256 encrypted — role_id + secret_id
-├── policies/
-│   ├── pam-admin.hcl               # Read/write admin policy
-│   ├── pam-readonly.hcl            # Read-only audit policy
-│   └── cpm-rotation.hcl            # Scoped rotation-only policy
-├── scripts/
-│   ├── rotate_password.py          # Python rotation — AppRole auth, Vault write, SHA-256
-│   ├── audit_report.py             # Forensic report aggregator
-│   ├── session_proxy.sh            # Privileged session capture proxy
-│   ├── harden_check.sh             # 12-point hardening verification
-│   └── start_pam_sim.sh            # Environment startup and unseal wrapper
-├── vault-config/
-│   └── vault.hcl                   # Vault listener config — TLS, storage backend
-├── web/
-│   ├── app.py                      # Flask dashboard
-│   └── templates/
-│       ├── dashboard.html          # Audit dashboard UI
-│       └── login.html              # Authentication page
-├── COMPLIANCE.md                   # 44 controls — PCI DSS, SOX, NIST 800-53, ISO 27001, HIPAA
-├── SECURITY_PLUS.md                # CompTIA Security+ SY0-701 domain mapping
-├── PLATFORM.md                     # ReneeBuilds platform architecture overview
-├── README.md                       # This file
-└── .gitignore                      # Excludes vault-init.txt, vault-data/, certs/, logs/
-```
+- **Vault server** (`vault-config/vault.hcl`) — TLS listener on `:8200`; file storage backend; audit device writing to `vault-audit.log`; configured via HCL.
+- **HCL policies** (`policies/`) — `pam-admin.hcl` (read/write); `pam-readonly.hcl` (read-only audit); `cpm-rotation.hcl` (rotation-only scoped to `svc-deploy/password`).
+- **Python rotator** (`scripts/rotate_password.py`) — AppRole authentication; 24-character random password generation; Vault KV v2 write; SHA-256 checksum update on `rotation.log`; structured log entry with ISO8601 timestamp regardless of success or failure.
+- **Ansible playbooks** (`ansible/playbooks/`) — `rotate_passwords.yml`: AppRole auth + credential rotation with full playbook logging; `enforce_vault_baseline.yml`: Vault health and firewall baseline enforcement.
+- **Session proxy** (`scripts/session_proxy.sh`) — intercepts SSH sessions via `script` utility; captures keystrokes and output streams to session index; enables complete forensic reconstruction of privileged session activity.
+- **Audit reporter** (`scripts/audit_report.py`) — aggregates `vault-audit.log`, `rotation.log`, `ansible-rotation.log`, and `session-index.log` into a unified forensic report.
+- **Hardening checker** (`scripts/harden_check.sh`) — validates 12 security controls: SELinux enforcing, Vault running, Vault unsealed, firewall rules, file permissions, TLS cert existence, AppRole enabled.
+- **Flask dashboard** (`web/app.py`) — credential retrieval log, rotation history, session audit display; reads audit logs only; never exposes secret material.
+- **Startup wrapper** (`scripts/start_pam_sim.sh`) — idempotent environment restore; unseals Vault from secured key file; validates Vault health before returning.
 
 ---
 
-## Key Features
+## Technology Stack
 
-**Credential Vaulting**
-- Linux service account (`svc-deploy`) credentials stored in Vault KV v2
-- Versioned secret history — every rotation creates a new version
-- No plaintext credentials on disk anywhere in the repository
+| Layer | Technology | Justification |
+|---|---|---|
+| Secret management | HashiCorp Vault 1.x — KV v2 | Versioned secret history; audit device; AppRole eliminates static credential dependency |
+| Authentication | AppRole — wrapped `secret_id` | Two-factor machine identity; wrapped TTL prevents intercept-and-replay; `token_num_uses` limits blast radius |
+| Automation | Ansible 2.x | Idempotent playbook execution; full execution log per rotation; readable audit trail for non-engineers |
+| Scripting | Python 3.12 — `hvac`, `hashlib`, `subprocess` | Programmatic Vault interaction; SHA-256 integrity; subprocess for OS-level account management |
+| Session auditing | Bash — `script` utility | Native RHEL keystroke capture; no agent installation required; output compatible with forensic review |
+| TLS | OpenSSL — RSA-4096 CA, RSA-2048 server cert, SAN | Self-signed CA eliminates third-party dependency; SAN enforces hostname binding |
+| Web dashboard | Flask | Lightweight audit surface; read-only Vault interaction; no secret material in UI layer |
+| OS | RHEL 10.2 — SELinux enforcing, firewalld, systemd | Enterprise-grade OS hardening baseline; SELinux enforcing mode adds MAC layer above DAC |
+| Credential encryption | Ansible Vault AES256 | `role_id` and `secret_id` encrypted at rest in `vars/vault_secrets.yml` |
+| Log integrity | SHA-256 tamper-evident checksums | Rotation hash mismatch is a detectable tamper indicator; maps to NIST SI-7 |
 
-**AppRole Machine Identity**
-- Eliminates hardcoded root tokens from all automation
-- `role_id` + `secret_id` two-factor machine authentication
-- Wrapped `secret_id` with 120-second TTL enforces immediate unwrap
-- `token_ttl=20m`, `token_max_ttl=30m`, `token_num_uses=10` — automatic expiry
-
-**Automated Credential Rotation**
-- Python (`rotate_password.py`) — programmatic rotation with AppRole auth
-- Ansible (`rotate_passwords.yml`) — orchestrated rotation with full playbook logging
-- 24-character random passwords generated per rotation cycle
-- Every rotation attempt logged regardless of success or failure
-
-**Tamper-Evident Audit Trail**
-- SHA-256 checksum of `rotation.log` generated after every rotation event
-- Hash stored separately in `rotation.hash` — mismatch indicates tampering
-- Vault audit device logs every API request and response
-- Ansible rotation log captures orchestrated events with ISO8601 timestamps
-
-**Privileged Session Management**
-- `session_proxy.sh` intercepts SSH sessions via `script` utility
-- Keystrokes and output streams captured to session index
-- Complete forensic reconstruction of privileged session activity
-
-**Hardening Verification**
-- `harden_check.sh` validates 12 security controls in a single automated pass
-- Checks: SELinux enforcing, Vault running, Vault unsealed, firewall rules, file permissions, TLS cert, AppRole enabled
-- Result: 12/12 PASS — documented in session build log
+> **Enterprise equivalent:** This stack directly replicates CyberArk EPV (Vault → EPV), CyberArk CPM (Ansible rotation → CPM automated rotation), CyberArk PSM (session proxy → PSM session recording), and CyberArk PTA (audit reporter → PTA threat analytics) — four separate enterprise product modules, reproduced in open-source tooling.
 
 ---
 
-## Compliance Coverage
+## Compliance & Security Controls
 
-44 controls mapped across 5 frameworks. See [COMPLIANCE.md](COMPLIANCE.md) for full control-by-control mapping with implementation evidence.
-
-| Framework | Controls |
-|---|---|
-| PCI DSS v4.0 | 10 — Req 7, 8, 10, 12 |
-| SOX ITGC | 6 — CC6.1, CC6.2, CC6.3, CC7.2, CC9.1, Section 404 |
-| NIST SP 800-53 r5 | 14 — AC-2, AC-6, AC-17, IA-2, IA-5, IA-9, AU-2, AU-9, AU-14, SC-8, SC-12, SC-28, SI-2, SI-7 |
-| ISO 27001:2022 | 8 — A.5.15, A.5.16, A.5.17, A.8.2, A.8.5, A.8.15, A.8.16, A.8.24 |
-| HIPAA Security Rule | 6 — § 164.308(a)(1), (a)(3), (a)(5), § 164.312(a)(1), (b), (e)(1) |
+| Control | Implementation | File | Framework |
+|---|---|---|---|
+| Privileged credential vaulting | Vault KV v2 — versioned; no plaintext on disk | `vault-config/vault.hcl` | PCI DSS Req 8.3.1 |
+| Machine identity — no root tokens | AppRole `role_id` + `secret_id`; root token excluded from all scripts | `ansible/vars/vault_secrets.yml` | PCI DSS Req 8.2 / NIST IA-9 |
+| Automated credential rotation | Python + Ansible dual-path; 24-char random passwords | `scripts/rotate_password.py` · `ansible/playbooks/rotate_passwords.yml` | PCI DSS Req 8.3.9 / NIST IA-5 |
+| Token TTL and use limits | `token_ttl=20m` · `token_max_ttl=30m` · `token_num_uses=10` | AppRole config | PCI DSS Req 8.2.8 / NIST IA-5 |
+| Wrapped secret TTL | `secret_id` wrapped with 120-second TTL | AppRole config | NIST IA-5(1) |
+| Least-privilege HCL policies | `cpm-rotation.hcl` scoped to single secret path only | `policies/cpm-rotation.hcl` | NIST AC-6 / PCI DSS Req 7.2 |
+| Service account hardening | `svc-deploy` — `/sbin/nologin` shell; no interactive login | RHEL 10 OS config | PCI DSS Req 8.2 / NIST AC-2 |
+| Transport encryption | TLS enforced on all Vault endpoints; HTTP disabled | `vault-config/vault.hcl` | PCI DSS Req 4.2.1 / NIST SC-8 |
+| Privileged session capture | `session_proxy.sh` — keystroke and output stream logging | `scripts/session_proxy.sh` | PCI DSS Req 10.2.1 / NIST AU-14 |
+| Audit log integrity | SHA-256 `rotation.hash`; Vault audit device | `scripts/rotate_password.py` | NIST SI-7 / PCI DSS Req 10.5 |
+| Vault audit device | Every API request and response logged | `vault-config/vault.hcl` | PCI DSS Req 10.2 / NIST AU-2 |
+| Audit log tamper detection | `rotation.hash` mismatch = tamper indicator | `scripts/rotate_password.py` | NIST AU-9 / PCI DSS Req 10.5 |
+| SELinux enforcing | MAC layer above DAC; enforcing mode validated by `harden_check.sh` | RHEL 10 OS config | NIST AC-3(3) / CIS RHEL 10 |
+| Credential encryption at rest | Ansible Vault AES256 on `vault_secrets.yml` | `ansible/vars/vault_secrets.yml` | NIST SC-28 / PCI DSS Req 3.5 |
+| Hardening verification | `harden_check.sh` — 12-point automated control validation | `scripts/harden_check.sh` | CIS RHEL 10 / NIST CM-6 |
 
 ---
 
-## Quick Start
+## Regulatory Framework Alignment
 
-**Prerequisites:**
-- RHEL 10 (or compatible) with Python 3.12, Ansible, OpenSSL
-- HashiCorp Vault binary in PATH
-- firewalld active
+| Framework | Control ID | Control Name | Implementation |
+|---|---|---|---|
+| **PCI DSS v4.0** | Req 7.2 | Access control system | `cpm-rotation.hcl` scoped to single secret path — least-privilege enforced at Vault policy layer |
+| | Req 8.2 | User identification management | `svc-deploy` unique service account; AppRole machine identity eliminates shared credentials |
+| | Req 8.3.1 | Credential storage | Vault KV v2 — no plaintext credentials on disk anywhere in the repository |
+| | Req 8.3.9 | Credential rotation | Automated 24-character rotation via Python and Ansible; every attempt logged |
+| | Req 10.2 | Audit log events | Vault audit device logs every API request and response with full event context |
+| | Req 10.2.1 | Privileged session logging | `session_proxy.sh` captures complete SSH session including keystrokes and output |
+| | Req 10.5 | Audit log protection | SHA-256 `rotation.hash` tamper detection; Vault audit device write-only |
+| | Req 12.3.3 | Cryptographic key management | Ansible Vault AES256 for `role_id` + `secret_id`; TLS key excluded from source control |
+| **NIST SP 800-53 r5** | AC-2 | Account Management | `svc-deploy` non-interactive shell; AppRole machine identity lifecycle managed via HCL |
+| | AC-6 | Least Privilege | `cpm-rotation.hcl` grants write access to single KV path only |
+| | AU-2 | Event Logging | Vault audit device + rotation log + Ansible log + session index — four independent log sources |
+| | AU-9 | Protection of Audit Information | SHA-256 hash mismatch on `rotation.hash` is a tamper indicator |
+| | AU-14 | Session Audit | `session_proxy.sh` — complete keystroke and output stream capture per privileged session |
+| | IA-5 | Authenticator Management | 24-char random rotation; token TTL and use limits; wrapped `secret_id` |
+| | IA-9 | Service Identification | AppRole provides unique machine identity per automation role |
+| | SC-8 | Transmission Confidentiality | TLS enforced on all Vault endpoints; HTTP listener disabled |
+| | SC-12 | Cryptographic Key Management | RSA-4096 CA key; RSA-2048 server key; both excluded from source control |
+| | SC-28 | Protection of Information at Rest | Ansible Vault AES256 encrypts `role_id` + `secret_id` at rest |
+| | SI-7 | Software and Information Integrity | SHA-256 `rotation.hash` proves rotation log integrity after every event |
+| **SOC 2 (TSC)** | CC6.1 | Logical Access | AppRole eliminates shared credentials; scoped HCL policies enforce least-privilege |
+| | CC6.2 | Authentication | Wrapped `secret_id` TTL + `token_num_uses` enforces time-bound machine authentication |
+| | CC9.1 | Risk Mitigation | `harden_check.sh` 12-point verification provides ongoing control assurance |
+| **ISO 27001:2022** | A.8.5 | Secure Authentication | AppRole + wrapped secret eliminates static credential risk |
+| | A.8.15 | Logging | Four independent audit log sources with tamper-evident integrity |
+| | A.8.24 | Cryptography | AES256 for secrets at rest; RSA-4096/2048 for transport |
 
-**1 — Generate TLS certificates:**
-```bash
-mkdir -p ~/pam-sim/vault-config/certs && cd ~/pam-sim/vault-config/certs
-openssl genrsa -out ca.key 4096
-openssl req -x509 -new -nodes -key ca.key -sha256 -days 1825 \
-  -out ca.crt -subj '/CN=PAM-Lab-CA/O=Lab/C=US'
-openssl genrsa -out vault.key 2048
-openssl req -new -key vault.key -out vault.csr -subj '/CN=localhost/O=Lab/C=US'
-openssl x509 -req -in vault.csr -CA ca.crt -CAkey ca.key \
-  -CAcreateserial -out vault.crt -days 365 -sha256 \
-  -extfile <(printf 'subjectAltName=DNS:localhost,IP:127.0.0.1')
-chmod 600 vault.key
-```
-
-**2 — Start Vault:**
-```bash
-export VAULT_ADDR="https://127.0.0.1:8200"
-export VAULT_CACERT="$HOME/pam-sim/vault-config/certs/ca.crt"
-vault server -config=$HOME/pam-sim/vault-config/vault.hcl &
-vault operator init -key-shares=5 -key-threshold=2
-```
-
-**3 — Or restore existing environment:**
-```bash
-bash ~/pam-sim/scripts/start_pam_sim.sh
-```
-
-**4 — Verify hardening:**
-```bash
-bash ~/pam-sim/scripts/harden_check.sh
-```
-
-**5 — Run audit report:**
-```bash
-python3 ~/pam-sim/scripts/audit_report.py
-```
+> **QSA Evidence Pointer:** Primary audit artifacts for this project:
+> - `vault-audit.log` — every Vault API request and response; proves credential access is logged
+> - `rotation.log` — every rotation attempt with ISO8601 timestamp and outcome
+> - `rotation.hash` — SHA-256 proof of `rotation.log` integrity since last rotation
+> - `ansible-rotation.log` — full Ansible playbook execution log per orchestrated rotation
+> - `session-index.log` — session proxy capture index per privileged SSH session
+> - `harden_check.sh` output — 12/12 PASS control verification record
 
 ---
 
@@ -246,43 +229,128 @@ Hardening Profile Summary: Passed: 12 | Failed: 0
 
 ---
 
-## Future Improvements — Production Delta
+## Known Limitations & Production Delta
 
-The following changes would be made when staging this environment in a production enterprise setting:
+| Limitation | Current State | Production Remediation |
+|---|---|---|
+| Static secrets | KV v2 — password rotation on schedule | Dynamic SSH Secrets Engine — ephemeral asymmetric key injection per session; eliminates static passwords entirely |
+| Single-node Vault | File storage backend — single point of failure | Integrated Raft consensus cluster; 3-node minimum with explicit `retry_join` stanzas |
+| Manual unseal | Key shares in `vault-init.txt` — requires human intervention on restart | AWS KMS or HSM auto-unseal; eliminates `vault-init.txt` dependency |
+| Flask dashboard TLS | Self-signed cert on `:5000` — browser warning | Nginx reverse proxy with ECDHE-ECDSA-AES256-GCM-SHA384 cipher suite and HSTS headers |
+| Ansible playbooks | Ad-hoc `uri` task pattern | Refactor to `community.hashicorp` collections; modular reusable roles |
+| Session proxy | `script` utility — text stream capture | CyberArk PSM equivalent: protocol-aware recording with video replay and OCR search |
+| No SIEM integration | Audit logs are local only | Ship `vault-audit.log` and rotation logs to shared P3 S3 data lake via Filebeat or Lambda |
 
-**Asymmetric Secret Pattern** — Replace symmetric password rotation with HashiCorp Vault's Dynamic SSH Secrets Engine; eliminate static passwords entirely in favor of ephemeral asymmetric key injection per session.
+---
 
-**Multi-Node High Availability** — Migrate single-node file storage backend to an integrated Raft consensus cluster with explicit `retry_join` stanzas; eliminates single point of failure at the Vault layer.
+## AI Security Forward-Link
 
-**Externalized Reverse Proxy** — Pull Flask dashboard off raw local ports and place behind Nginx or HAProxy with strict TLS cipher suites (`ECDHE-ECDSA-AES256-GCM-SHA384`) and HTTP Strict Transport Security (HSTS) headers.
+P2 generates four independent audit log streams: Vault API events, rotation history, Ansible execution logs, and privileged session captures. In a future iteration, these feed an **AI-assisted privileged access anomaly detection layer** that:
+- Builds a **baseline of expected rotation cadence and session patterns** per service account — flagging deviations as anomaly scores
+- Enables **SIEM integration** by shipping `vault-audit.log` to the P3 S3 data lake, making privileged credential access events correlatable with Okta auth failures and IAM escalation paths via Athena
+- Produces **labeled privileged session data** (normal rotation vs. emergency access vs. anomalous extraction attempt) as training input for a privileged access abuse classifier
 
-**Ansible Collections** — Refactor ad-hoc playbooks into modular, reusable roles using `community.hashicorp` collections; eliminates raw `uri` task dependencies and improves maintainability at scale.
+*Platform trajectory: GRC Engineering → Cloud Security Engineering → AI Security Engineering*
 
-**HSM Integration** — Migrate Vault unseal from manual key shares to AWS KMS or a hardware security module for auto-unseal in production; eliminates dependency on `vault-init.txt` key file.
+---
+
+## Quick Start
+
+**Prerequisites:**
+- RHEL 10 (or compatible) with Python 3.12, Ansible, OpenSSL
+- HashiCorp Vault binary in PATH
+- firewalld active
+
+```bash
+# 1. Generate TLS certificates
+mkdir -p ~/pam-sim/vault-config/certs && cd ~/pam-sim/vault-config/certs
+openssl genrsa -out ca.key 4096
+openssl req -x509 -new -nodes -key ca.key -sha256 -days 1825 \
+  -out ca.crt -subj '/CN=PAM-Lab-CA/O=Lab/C=US'
+openssl genrsa -out vault.key 2048
+openssl req -new -key vault.key -out vault.csr -subj '/CN=localhost/O=Lab/C=US'
+openssl x509 -req -in vault.csr -CA ca.crt -CAkey ca.key \
+  -CAcreateserial -out vault.crt -days 365 -sha256 \
+  -extfile <(printf 'subjectAltName=DNS:localhost,IP:127.0.0.1')
+chmod 600 vault.key
+
+# 2. Start Vault
+export VAULT_ADDR="https://127.0.0.1:8200"
+export VAULT_CACERT="$HOME/pam-sim/vault-config/certs/ca.crt"
+vault server -config=$HOME/pam-sim/vault-config/vault.hcl &
+vault operator init -key-shares=5 -key-threshold=2
+
+# 3. Or restore existing environment
+bash ~/pam-sim/scripts/start_pam_sim.sh
+
+# 4. Verify hardening
+bash ~/pam-sim/scripts/harden_check.sh
+
+# 5. Run audit report
+python3 ~/pam-sim/scripts/audit_report.py
+```
+
+---
+
+## Repository Structure
+
+```
+pam-sim/
+├── ansible/
+│   ├── inventory/
+│   │   └── hosts.ini                   # Target host definitions
+│   ├── playbooks/
+│   │   ├── rotate_passwords.yml        # AppRole auth + credential rotation
+│   │   └── enforce_vault_baseline.yml  # Vault health + firewall enforcement
+│   └── vars/
+│       └── vault_secrets.yml           # AES256 encrypted — role_id + secret_id
+├── policies/
+│   ├── pam-admin.hcl                   # Read/write admin policy
+│   ├── pam-readonly.hcl                # Read-only audit policy
+│   └── cpm-rotation.hcl               # Scoped rotation-only policy
+├── scripts/
+│   ├── rotate_password.py              # Python rotation — AppRole + Vault write + SHA-256
+│   ├── audit_report.py                 # Forensic report aggregator
+│   ├── session_proxy.sh                # Privileged session capture proxy
+│   ├── harden_check.sh                 # 12-point hardening verification
+│   └── start_pam_sim.sh               # Environment startup and unseal wrapper
+├── vault-config/
+│   └── vault.hcl                       # Vault listener config — TLS, storage backend
+├── web/
+│   ├── app.py                          # Flask audit dashboard
+│   └── templates/
+│       ├── dashboard.html              # Audit dashboard UI
+│       └── login.html                  # Authentication page
+├── COMPLIANCE.md                       # 44 controls — PCI DSS, SOX, NIST, ISO 27001, HIPAA
+├── THREAT_MODEL.md                     # Expanded threat model — maps to PCI DSS Req 12.2
+├── SECURITY_PLUS.md                    # CompTIA Security+ SY0-701 domain mapping
+├── PLATFORM.md                         # ReneeBuilds platform architecture overview
+├── SESSION_1_JOURNAL.md                # Build log — session 1
+├── SESSION_2_JOURNAL.md                # Build log — session 2
+├── README.md                           # This file
+└── .gitignore                          # Excludes vault-init.txt, vault-data/, certs/, logs/
+```
 
 ---
 
 ## Security Notes
 
-- `vault-init.txt` (unseal keys + root token) is excluded from version control via `.gitignore` — **never commit this file**
-- `vault-data/` (Vault backend storage) is excluded — contains live secret material
-- `ansible/vault-pass/` is excluded — contains Ansible Vault decryption key
-- `vault-config/certs/*.key` is excluded — contains TLS private keys
-- `ansible/vars/vault_secrets.yml` is committed encrypted (AES256) — never edit without `ansible-vault`
-- All credentials in automation use AppRole scoped tokens — no root token in any script or playbook
+- `vault-init.txt` (unseal keys + root token) excluded from source control via `.gitignore` — **never commit this file**
+- `vault-data/` (Vault backend storage) excluded — contains live secret material
+- `ansible/vault-pass/` excluded — contains Ansible Vault decryption key
+- `vault-config/certs/*.key` excluded — contains TLS private keys
+- `ansible/vars/vault_secrets.yml` committed encrypted (AES256) — never edit without `ansible-vault`
+- All automation authenticates via AppRole scoped tokens — no root token in any current script or playbook
 
 ---
 
-## Build Log
+## Related Projects
 
-Session journals documenting the complete build process, dependency resolution, issue troubleshooting, and milestone timestamps are included in this repository. See `SESSION_1_JOURNAL.md` and `SESSION_2_JOURNAL.md`.
+| Project | Repo | Relationship |
+|---|---|---|
+| P1 — Keycloak IAM Lab | [ReneeBuildsTech/keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) | Upstream — P1 establishes the identity and realm foundation; P2 adds privileged credential layer |
+| P3 — Okta AWS SIEM Stage 2 | [ReneeBuildsTech/project-3-okta-siem-stage2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2) | Future integration — `vault-audit.log` ships to shared P3 S3 data lake for cross-platform correlation |
+| GRC P1 — Access Certification | [ReneeBuildsTech/grc-access-cert](https://github.com/ReneeBuildsTech/grc-access-cert) | Conceptual peer — GRC P1 certifies identity access; P2 vaults and rotates privileged credentials |
 
----
-
-## Platform Context
-
-This project is **P2** of the ReneeBuilds Identity & Compliance Platform. See [PLATFORM.md](PLATFORM.md) for the full platform architecture and how this project connects to P1 (Keycloak IAM), P3 (Okta SIEM), P4 (IAM Policy Auditor), GRC1 (Access Certification), and GRC2 (Compliance Monitor).
-
----
-
-*Built on RHEL 10.2 · HashiCorp Vault · Ansible · Python 3.12 · Open-source tooling only · No vendor licensing required*
+- **Author:** [ReneeBuilds.com](https://reneebuilds.com)
+- **License:** [MIT](LICENSE.md)
