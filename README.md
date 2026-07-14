@@ -72,14 +72,14 @@ vault kv metadata get -mount=secret svc-deploy/password
 │                    PAM SIMULATION STACK                         │
 │                      RHEL 10.2 · Hyper-V                        │
 │                                                                 │
-│  ┌─────────────────────┐    ┌──────────────────────────────┐   │
-│  │   HashiCorp Vault   │    │      Flask Audit Dashboard   │   │
-│  │                     │    │                              │   │
-│  │  KV Secrets Engine  │    │  Credential retrievals       │   │
-│  │  AppRole Auth       │◄───│  Rotation history            │   │
-│  │  HCL Policies       │    │  Session audit log           │   │
-│  │  TLS HTTPS :8200    │    │  HTTPS :5000                 │   │
-│  └──────────┬──────────┘    └──────────────────────────────┘   │
+│  ┌─────────────────────┐    ┌──────────────────────────────┐    │
+│  │   HashiCorp Vault   │    │      Flask Audit Dashboard   │    │
+│  │                     │    │                              │    │
+│  │  KV Secrets Engine  │    │  Credential retrievals       │    │
+│  │  AppRole Auth       │◄───│  Rotation history            │    │
+│  │  HCL Policies       │    │  Session audit log           │    │
+│  │  TLS HTTPS :8200    │    │  HTTPS :5000                 │    │
+│  └──────────┬──────────┘    └──────────────────────────────┘    │
 │             │                                                   │
 │    ┌────────┴─────────┐                                         │
 │    ▼                  ▼                                         │
