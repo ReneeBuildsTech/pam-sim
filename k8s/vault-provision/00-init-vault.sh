@@ -27,8 +27,18 @@ echo ""
 
 if vault status >/dev/null 2>&1; then
   echo "[*] Vault already initialized — nothing to do."
-  echo "    (If you need a NEW root token, use 'vault operator generate-root'"
-  echo "    instead of re-running init.)"
+  echo "    (If you need a NEW root token: 'vault operator generate-root'"
+  echo "    historically needed no pre-existing token at all — the recovery"
+  echo "    key shares WERE the authorization. As of Vault 2.0.0, sys/generate-root"
+  echo "    is authenticated by default (see Vault's 2.0.0 CHANGELOG, 'core:"
+  echo "    sys/generate-root ... endpoints are now authenticated by default,"
+  echo "    with the old unauthenticated behaviour enabled by setting ..."
+  echo "    enable_unauthenticated_access to include ... generate-root')."
+  echo "    NOT verified this pass whether the key-share ceremony itself still"
+  echo "    counts as the required auth, or whether vault.hcl now also needs"
+  echo "    enable_unauthenticated_access = [\"generate-root\"] added — confirm"
+  echo "    against a live 2.0.4 instance before relying on this path to"
+  echo "    recover access with no token in hand.)"
   exit 0
 fi
 

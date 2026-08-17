@@ -26,6 +26,10 @@ data:
     storage "raft" {
       path    = "/vault/data"
       node_id = "vault-0"
+      # performance_multiplier deliberately not set — 2.0.3's CHANGELOG
+      # added validation rejecting values <= 0, which doesn't affect us
+      # since we're not setting it at all (default applies either way).
+      # Checked, not just assumed.
     }
 
     listener "tcp" {
@@ -45,12 +49,14 @@ data:
     # KMS key ID isn't sensitive on its own, but this keeps one fewer place
     # it's written down.
     #
-    # NOT YET VERIFIED against Vault 2.0.4 specifically — this stanza and
-    # its env var names have been stable across the Vault 1.x line for
-    # years, but 2.0 is a major version this build has no prior experience
-    # with (see k8s/README.md "Vault 2.0 — major version, unverified").
-    # Confirm against the live `vault server` startup log (it names which
-    # seal it activated) before trusting this actually engaged KMS unseal.
+    # Checked against the real upstream CHANGELOG for 2.0.0 through 2.0.4
+    # (fetched directly from hashicorp/vault on 2026-08-17, not assumed) —
+    # no breaking-change entry for the awskms seal stanza or its env var
+    # names anywhere in that range. That's real evidence, not just "it was
+    # stable in 1.x so it's probably fine" — but a changelog is a summary,
+    # not a guarantee against every internal refactor, so still confirm
+    # against the live `vault server` startup log (it names which seal it
+    # activated) before trusting this actually engaged KMS unseal.
     seal "awskms" {}
 
     telemetry {
@@ -71,10 +77,17 @@ data:
     default_lease_ttl = "1h"
     max_lease_ttl      = "8h"
 
-    # Containers don't swap and rarely get CAP_IPC_LOCK without a
-    # privileged securityContext — disabling mlock (rather than granting
-    # the capability) is Vault's own documented recommendation for
-    # containerized deployments. Paired with SKIP_SETCAP=true on the
-    # container (02-statefulset.yaml) so the image's entrypoint doesn't
-    # even attempt the setcap call.
+    # REQUIRED for 2.0.4, confirmed via the real upstream CHANGELOG (fetched
+    # 2026-08-17), not just general container-best-practice advice:
+    #   - 2.0.0: cap_ipc_lock present (old default behavior)
+    #   - 2.0.1 BREAKING: cap_ipc_lock explicitly SET on the image —
+    #     container runtimes needed to grant IPC_LOCK to run it at all
+    #   - 2.0.2 BREAKING (reversed 2.0.1): cap_ipc_lock REMOVED from the
+    #     image entirely. Containerized Vault can no longer call mlock() —
+    #     HashiCorp's own release notes say operators should set
+    #     disable_mlock = true and disable host swap instead.
+    # 2.0.4 (this build's pin) inherits 2.0.2's removal, so this is not
+    # optional here. Paired with SKIP_SETCAP=true on the container
+    # (02-statefulset.yaml) so the entrypoint doesn't even attempt the now-
+    # pointless setcap call.
     disable_mlock = true

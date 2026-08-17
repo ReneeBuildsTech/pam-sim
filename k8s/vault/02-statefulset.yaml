@@ -65,6 +65,17 @@ spec:
         app: vault
     spec:
       serviceAccountName: vault
+      # 2.0.0's CHANGELOG notes "dockerfile: container will now run as vault
+      # user by default" — previously true only via an explicit USER
+      # directive/securityContext override, apparently now baked into the
+      # image itself. uid 100 / gid 1000 below match the historical
+      # non-root vault user in HashiCorp's official image; NOT reverified
+      # this pass that 2.0.4 still uses that exact uid/gid rather than a
+      # different one now that it's the image's own default. fsGroup: 1000
+      # covers the /vault/data PVC's group ownership regardless, so a uid
+      # mismatch here would likely surface as a Vault-internal permission
+      # error rather than a PVC mount failure — check pod logs for that
+      # specifically if vault-0 fails to start after a real deploy.
       securityContext:
         runAsNonRoot: true
         runAsUser: 100

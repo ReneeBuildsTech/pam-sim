@@ -63,15 +63,46 @@ from prior knowledge. Full tag history pulled at build time showed:
 build artifact in this repo (SESSION_2_JOURNAL.md's AppRole commands,
 COMPLIANCE.md, THREAT_MODEL.md) was written against the Vault 1.x line.
 This build has no training-data knowledge of Vault 2.0's actual breaking
-changes (2.0.0 released after this assistant's knowledge cutoff), so
-anywhere this build made a specific claim about 2.0.4's behavior — the
-`seal "awskms"` stanza's env var names, the `vault-k8s` injector's CLI
-flags — it's flagged inline as unverified rather than asserted with
-confidence. **Read `hashicorp/vault`'s 2.0.0 changelog/upgrade guide
-before the first real `kubectl apply` of any of this**, specifically for
-raft storage format changes and awskms seal config changes. If that
-review turns up a blocker, pinning back to `1.21.4` is a one-line change
-in `k8s/vault/02-statefulset.yaml`.
+changes (2.0.0 released after this assistant's knowledge cutoff), so a
+follow-up pass fetched the real upstream CHANGELOG (2.0.0 → 2.0.4) directly
+from `hashicorp/vault` on GitHub rather than continuing to guess. What that
+turned up, concretely:
+
+- **`disable_mlock = true` is required, not just good practice, for 2.0.4**
+  (`k8s/vault/01-configmap.yaml`). The exact history: 2.0.0 kept
+  `cap_ipc_lock` on the image; 2.0.1 was a breaking change that explicitly
+  *added* it back (would have required granting `IPC_LOCK` in this
+  StatefulSet's securityContext); 2.0.2 was a breaking change that
+  *removed* it again for good and told operators to set `disable_mlock =
+  true` instead. 2.0.4 inherits 2.0.2's removal. Already set correctly in
+  this build, `SKIP_SETCAP=true` paired with it on the container.
+- **`sys/generate-root` is authenticated by default as of 2.0.0** — a real
+  behavior change from the classic ceremony (which historically needed no
+  pre-existing token; the unseal/recovery key shares themselves were the
+  authorization). `enable_unauthenticated_access` in `vault.hcl` can
+  restore the old behavior. Not yet confirmed whether the key-share
+  ceremony itself still satisfies the new "authenticated" requirement, or
+  whether `vault.hcl` needs that config key added — flagged directly in
+  `k8s/vault-provision/00-init-vault.sh`'s comment where it's relevant
+  (recovering a root token without an existing one in hand).
+- **"container will now run as vault user by default"** (2.0.0) — the
+  StatefulSet's explicit `runAsUser: 100` / `runAsGroup: 1000` match
+  HashiCorp's historical non-root vault user, but this wasn't reverified
+  against 2.0.4 specifically now that the image sets this itself. See the
+  comment in `k8s/vault/02-statefulset.yaml` for what a mismatch would
+  actually look like (a Vault-internal permission error, not a mount
+  failure, since `fsGroup: 1000` covers the PVC either way).
+- The `seal "awskms"` stanza and its env var names have no breaking-change
+  entry anywhere in the 2.0.0–2.0.4 CHANGELOG — real evidence this is
+  probably fine, not the same as a live confirmation. Same for raft
+  storage generally; the only raft-specific entry in this range
+  (`performance_multiplier` validation, 2.0.3) doesn't apply since this
+  config doesn't set that key.
+
+Still confirm against a live 2.0.4 instance before the first real
+`kubectl apply` — a changelog is a summary, not a substitute for watching
+it actually start. If anything above turns out to be a blocker, pinning
+back to `1.21.4` is a one-line change in `k8s/vault/02-statefulset.yaml`.
 
 `hashicorp/vault-k8s:1.7.6` (the Agent Injector image) — same live check,
 pushed 2026-08-07.
@@ -279,9 +310,16 @@ rotation-success/failure panel is this build's own instrumentation
 
 ## Known gaps / decisions needed before the walkthrough
 
-1. Confirm the Vault 2.0.0 upgrade guide doesn't blow up the `seal
-   "awskms"` config or raft storage assumptions in `k8s/vault/01-configmap.yaml`
-   before the first real deploy — see "Vault version pinned" above.
+1. `disable_mlock`, the `runAsUser`/`runAsGroup` securityContext, and the
+   `seal "awskms"` stanza were all re-checked against the real upstream
+   2.0.0–2.0.4 CHANGELOG (see "Vault version pinned" above) — the mlock
+   setting is confirmed required, not just good practice. Two follow-ups
+   from that same check are still open: whether `vault operator
+   generate-root` needs `enable_unauthenticated_access` added to
+   `vault.hcl` now that `sys/generate-root` is authenticated by default
+   (2.0.0), and whether 2.0.4's default vault user still matches the
+   hardcoded `runAsUser: 100` / `runAsGroup: 1000`. Neither confirmed
+   against a live instance yet.
 2. Confirm `vault-k8s:1.7.6`'s actual CLI flags match
    `k8s/vault-injector/01-deployment.yaml`'s `args:` list (`-tls-auto`,
    `-tls-auto-hosts`, etc.) — built from prior knowledge of the 1.x line,
