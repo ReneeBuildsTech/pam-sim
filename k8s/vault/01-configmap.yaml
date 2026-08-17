@@ -36,6 +36,23 @@ data:
       address       = "[::]:8200"
       tls_cert_file = "/vault/tls/tls.crt"
       tls_key_file  = "/vault/tls/tls.key"
+
+      # unauthenticated_metrics_access lives HERE, nested under the
+      # listener — not in the top-level telemetry stanza below (that's
+      # where it was originally, which produced a real, confirmed startup
+      # warning: "unknown or unsupported field unauthenticated_metrics_access
+      # found in configuration at vault.hcl:48:3"). This has been the
+      # documented location since the 1.x line — checked against the
+      # 2.0.0-2.0.4 CHANGELOG fetched earlier, no entry moved or renamed
+      # it, so this was a placement error in the original build, not a
+      # version-specific change. Lets Prometheus scrape /v1/sys/metrics
+      # without a Vault token — deliberate lab tradeoff, not a default to
+      # carry into a real deployment; see k8s/README.md "Unauthenticated
+      # Vault metrics endpoint" for what to do instead before this goes
+      # anywhere beyond a lab.
+      telemetry {
+        unauthenticated_metrics_access = true
+      }
     }
 
     # AWS KMS auto-unseal. kms_key_id intentionally left out of this
@@ -62,17 +79,17 @@ data:
     telemetry {
       prometheus_retention_time = "24h"
       disable_hostname          = true
-      # Lets Prometheus scrape /v1/sys/metrics without a Vault token.
-      # Deliberate lab tradeoff, not a default to carry into a real
-      # deployment — see k8s/README.md "Unauthenticated Vault metrics
-      # endpoint" for the reasoning and what to do instead (NetworkPolicy
-      # restricting scrape access, or an authenticated ServiceMonitor with
-      # a scoped token) before this goes anywhere beyond a lab.
-      unauthenticated_metrics_access = true
     }
 
+    # api_addr and cluster_addr must NOT be the same address — Vault
+    # refused to start over this, with a real, confirmed error: "Address
+    # '...:8200' used for both API and cluster addresses". The
+    # vault-internal headless Service (02-statefulset.yaml) already
+    # exposes both ports separately (8200 for client/API traffic, 8201 for
+    # raft/cluster traffic) — api_addr and cluster_addr just weren't
+    # actually pointed at the two different ports it provides.
     api_addr     = "https://vault-0.vault-internal.pam-sim.svc.cluster.local:8200"
-    cluster_addr = "https://vault-0.vault-internal.pam-sim.svc.cluster.local:8200"
+    cluster_addr = "https://vault-0.vault-internal.pam-sim.svc.cluster.local:8201"
 
     default_lease_ttl = "1h"
     max_lease_ttl      = "8h"

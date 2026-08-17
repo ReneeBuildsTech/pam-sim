@@ -273,6 +273,22 @@ correlated for `auth/approle/login` failures — which needs a log pipeline
 (Loki + Promtail or similar) that is **not in Wave 1 scope** (Prometheus +
 Grafana only). Candidate for Wave 2.
 
+## Unauthenticated Vault metrics endpoint
+
+`unauthenticated_metrics_access = true` (nested under `listener "tcp" {
+telemetry { ... } }` in `k8s/vault/01-configmap.yaml` — not the top-level
+`telemetry` stanza; see that file's comment for the real startup warning
+this originally caused when placed there) lets Prometheus scrape
+`/v1/sys/metrics` with no Vault token. That's a deliberate lab tradeoff to
+keep `k8s/prometheus/configmap.yaml`'s scrape config simple, not a default
+to carry into a real deployment — an unauthenticated endpoint on Vault
+itself, even a metrics-only one, is attack surface. Before this goes
+anywhere beyond a lab: either restrict scrape access with a
+NetworkPolicy limiting who can reach `:8200/v1/sys/metrics`, or switch to
+an authenticated scrape (a Prometheus `bearer_token_file` pointed at a
+narrowly-scoped Vault token, e.g. via a policy granting only
+`sys/metrics` read).
+
 ## Grafana panels are unverified against live data
 
 Same posture grc-access-ai's own `k8s/README.md` takes for its dashboard:
