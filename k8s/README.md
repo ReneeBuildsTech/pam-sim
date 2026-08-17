@@ -85,13 +85,11 @@ turned up, concretely:
   whether `vault.hcl` needs that config key added — flagged directly in
   `k8s/vault-provision/00-init-vault.sh`'s comment where it's relevant
   (recovering a root token without an existing one in hand).
-- **"container will now run as vault user by default"** (2.0.0) — the
-  StatefulSet's explicit `runAsUser: 100` / `runAsGroup: 1000` match
-  HashiCorp's historical non-root vault user, but this wasn't reverified
-  against 2.0.4 specifically now that the image sets this itself. See the
-  comment in `k8s/vault/02-statefulset.yaml` for what a mismatch would
-  actually look like (a Vault-internal permission error, not a mount
-  failure, since `fsGroup: 1000` covers the PVC either way).
+- **"container will now run as vault user by default"** (2.0.0) — **verified**
+  directly against the pinned image (`podman run --rm
+  docker.io/hashicorp/vault:2.0.4 id vault`, 2026-08-17): `uid=100(vault)
+  gid=1000(vault)`, an exact match with the StatefulSet's `runAsUser: 100`
+  / `runAsGroup: 1000`. No mismatch.
 - The `seal "awskms"` stanza and its env var names have no breaking-change
   entry anywhere in the 2.0.0–2.0.4 CHANGELOG — real evidence this is
   probably fine, not the same as a live confirmation. Same for raft
@@ -313,13 +311,14 @@ rotation-success/failure panel is this build's own instrumentation
 1. `disable_mlock`, the `runAsUser`/`runAsGroup` securityContext, and the
    `seal "awskms"` stanza were all re-checked against the real upstream
    2.0.0–2.0.4 CHANGELOG (see "Vault version pinned" above) — the mlock
-   setting is confirmed required, not just good practice. Two follow-ups
-   from that same check are still open: whether `vault operator
-   generate-root` needs `enable_unauthenticated_access` added to
-   `vault.hcl` now that `sys/generate-root` is authenticated by default
-   (2.0.0), and whether 2.0.4's default vault user still matches the
-   hardcoded `runAsUser: 100` / `runAsGroup: 1000`. Neither confirmed
-   against a live instance yet.
+   setting is confirmed required, not just good practice, and the
+   `runAsUser: 100` / `runAsGroup: 1000` pairing is now **verified**
+   directly against the pinned image itself (`id vault` inside
+   `docker.io/hashicorp/vault:2.0.4` → `uid=100(vault) gid=1000(vault)` —
+   exact match, no mismatch). Still open from that same check: whether
+   `vault operator generate-root` needs `enable_unauthenticated_access`
+   added to `vault.hcl` now that `sys/generate-root` is authenticated by
+   default (2.0.0) — not confirmed against a live instance yet.
 2. Confirm `vault-k8s:1.7.6`'s actual CLI flags match
    `k8s/vault-injector/01-deployment.yaml`'s `args:` list (`-tls-auto`,
    `-tls-auto-hosts`, etc.) — built from prior knowledge of the 1.x line,
