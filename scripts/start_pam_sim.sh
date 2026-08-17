@@ -4,6 +4,15 @@
 export VAULT_ADDR="https://127.0.0.1:8200"
 export VAULT_CACERT="$HOME/pam-sim/vault-config/certs/ca.crt"
 
+# Generate vault.hcl from template on first run (path is machine-specific,
+# so the real file is gitignored — see vault-config/vault.hcl.example)
+if [ ! -f "$HOME/pam-sim/vault-config/vault.hcl" ]; then
+    echo "[*] Generating vault-config/vault.hcl from template..."
+    sed "s|__PAM_SIM_HOME__|$HOME/pam-sim|g" \
+        "$HOME/pam-sim/vault-config/vault.hcl.example" \
+        > "$HOME/pam-sim/vault-config/vault.hcl"
+fi
+
 # Start Vault if not running
 if ! pgrep vault > /dev/null; then
     echo "[*] Starting Vault server..."

@@ -59,8 +59,8 @@ This is a production-grade PAM architecture — equivalent to CyberArk EPV or Be
 # Verify seeded credential and rotation history
 export VAULT_ADDR="https://127.0.0.1:8200"
 export VAULT_CACERT="$HOME/pam-sim/vault-config/certs/ca.crt"
-vault kv get -mount=secret svc-deploy/password
-vault kv metadata get -mount=secret svc-deploy/password
+vault kv get -mount=pam linux/svc-deploy
+vault kv metadata get -mount=pam linux/svc-deploy
 ```
 
 ---
@@ -240,6 +240,7 @@ Hardening Profile Summary: Passed: 12 | Failed: 0
 | Ansible playbooks | Ad-hoc `uri` task pattern | Refactor to `community.hashicorp` collections; modular reusable roles |
 | Session proxy | `script` utility — text stream capture | CyberArk PSM equivalent: protocol-aware recording with video replay and OCR search |
 | No SIEM integration | Audit logs are local only | Ship `vault-audit.log` and rotation logs to shared P3 S3 data lake via Filebeat or Lambda |
+| Windows accounts (dashboard) | Dashboard shows a "Windows Accounts" stat card, but no playbook/script provisions or manages any Windows-side account — the stat currently always reads 0 | Either implement a Windows-account rotation path (e.g. via `pam/windows/` in Vault, a WinRM-based Ansible role) or remove the stat card until it's real |
 
 ---
 
@@ -260,6 +261,7 @@ P2 generates four independent audit log streams: Vault API events, rotation hist
 - RHEL 10 (or compatible) with Python 3.12, Ansible, OpenSSL
 - HashiCorp Vault binary in PATH
 - firewalld active
+- Ansible Vault password file at `ansible/vault-pass/.vault_pass` (gitignored — not included in a fresh clone). Required before `ansible-playbook --syntax-check` or any playbook run will work, since `ansible/vars/vault_secrets.yml` is AES256-encrypted.
 
 ```bash
 # 1. Generate TLS certificates
@@ -274,13 +276,18 @@ openssl x509 -req -in vault.csr -CA ca.crt -CAkey ca.key \
   -extfile <(printf 'subjectAltName=DNS:localhost,IP:127.0.0.1')
 chmod 600 vault.key
 
-# 2. Start Vault
+# 2. Generate vault.hcl from template (path is machine-specific, so the
+#    real file is gitignored — see vault-config/vault.hcl.example)
+sed "s|__PAM_SIM_HOME__|$HOME/pam-sim|g" \
+  ~/pam-sim/vault-config/vault.hcl.example > ~/pam-sim/vault-config/vault.hcl
+
+# 3. Start Vault
 export VAULT_ADDR="https://127.0.0.1:8200"
 export VAULT_CACERT="$HOME/pam-sim/vault-config/certs/ca.crt"
 vault server -config=$HOME/pam-sim/vault-config/vault.hcl &
 vault operator init -key-shares=5 -key-threshold=2
 
-# 3. Or restore existing environment
+# Or, to restore an existing environment (does steps 2-3 above for you):
 bash ~/pam-sim/scripts/start_pam_sim.sh
 
 # 4. Verify hardening
@@ -315,7 +322,7 @@ pam-sim/
 │   ├── harden_check.sh                 # 12-point hardening verification
 │   └── start_pam_sim.sh               # Environment startup and unseal wrapper
 ├── vault-config/
-│   └── vault.hcl                       # Vault listener config — TLS, storage backend
+│   └── vault.hcl.example               # Vault listener config template — vault.hcl is generated at first run (gitignored, path is machine-specific)
 ├── web/
 │   ├── app.py                          # Flask audit dashboard
 │   └── templates/
@@ -323,12 +330,16 @@ pam-sim/
 │       └── login.html                  # Authentication page
 ├── COMPLIANCE.md                       # 44 controls — PCI DSS, SOX, NIST, ISO 27001, HIPAA
 ├── THREAT_MODEL.md                     # Expanded threat model — maps to PCI DSS Req 12.2
+├── SECURITY.md                         # Scope, disclaimer, and vulnerability-reporting process
 ├── SECURITY_PLUS.md                    # CompTIA Security+ SY0-701 domain mapping
 ├── PLATFORM.md                         # ReneeBuilds platform architecture overview
 ├── SESSION_1_JOURNAL.md                # Build log — session 1
 ├── SESSION_2_JOURNAL.md                # Build log — session 2
+├── CHANGELOG.md                        # Release history
+├── LICENSE.md                          # MIT license
+├── .env.example                        # Environment variable template
 ├── README.md                           # This file
-└── .gitignore                          # Excludes vault-init.txt, vault-data/, certs/, logs/
+└── .gitignore                          # Excludes vault-init.txt, vault-data/, vault.hcl, certs/, logs/
 ```
 
 ---

@@ -4,6 +4,10 @@
   become: yes
   vars_files:
     - ../vars/vault_secrets.yml
+  vars:
+    # lookup('env', ...) runs on the control node as the invoking user,
+    # so it resolves correctly even though tasks below run as root via become.
+    pam_sim_home: "{{ lookup('env', 'HOME') }}/pam-sim"
 
   tasks:
     - name: Ensure svc-deploy user exists
@@ -30,7 +34,7 @@
       uri:
         url: "{{ vault_addr }}/v1/sys/health"
         method: GET
-        ca_path: /home/user/pam-sim/vault-config/certs/ca.crt
+        ca_path: "{{ pam_sim_home }}/vault-config/certs/ca.crt"
         status_code: 200
       register: vault_health
 

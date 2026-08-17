@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
+import os
 from flask import Flask, render_template, request, session, redirect, url_for, flash, jsonify
 from datetime import datetime
 from pathlib import Path
 import hvac
 
 app = Flask(__name__)
-app.secret_key = "REDACTED_FLASK_KEY"
+app.secret_key = os.getenv("FLASK_SECRET_KEY")
 
 VAULT_ADDR  = "http://127.0.0.1:8200"
-ROOT_TOKEN  = "REDACTED_VAULT_ROOT_TOKEN"
 LOG_FILE    = Path.home() / "pam-sim/logs/access.log"
 
 def log_access(user, path):
