@@ -1,0 +1,95 @@
+# Flags below match the injector CLI surface as of the vault-k8s 1.x line
+# this build has prior knowledge of (-tls-auto self-patches the
+# MutatingWebhookConfiguration named by that flag; -tls-auto-hosts must
+# list every DNS name the webhook Service is reachable by, or the
+# self-signed cert the injector generates won't validate for the API
+# server's callback). NOT run against a live vault-k8s:1.7.6 binary this
+# pass — confirm `vault-k8s agent-inject -h` still exposes these exact flag
+# names before applying (see k8s/README.md "Vault 2.0 — major version,
+# unverified" for why this build doesn't assume unchanged flags/behavior
+# across a version jump this large).
+apiVersion: v1
+kind: Service
+metadata:
+  name: pam-sim-vault-agent-injector-svc
+  namespace: pam-sim
+  labels:
+    app: vault-agent-injector
+spec:
+  selector:
+    app: vault-agent-injector
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-agent-injector
+  namespace: pam-sim
+  labels:
+    app: vault-agent-injector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vault-agent-injector
+  template:
+    metadata:
+      labels:
+        app: vault-agent-injector
+    spec:
+      serviceAccountName: vault-agent-injector
+      containers:
+        - name: sidecar-injector
+          image: hashicorp/vault-k8s:1.7.6
+          args:
+            - agent-inject
+            - -vault-addr=https://vault.pam-sim.svc.cluster.local:8200
+            - -vault-ca-cert=/vault/tls/ca.crt
+            - -vault-auth-path=auth/kubernetes
+            - -vault-image=hashicorp/vault:2.0.4
+            - -tls-auto=pam-sim-vault-agent-injector-cfg
+            - -tls-auto-hosts=pam-sim-vault-agent-injector-svc,pam-sim-vault-agent-injector-svc.pam-sim,pam-sim-vault-agent-injector-svc.pam-sim.svc
+            - -log-level=info
+          env:
+            - name: AGENT_INJECT_LISTEN
+              value: ":8080"
+          ports:
+            - containerPort: 8080
+              name: https
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /vault/tls
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+              scheme: HTTPS
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+              scheme: HTTPS
+            initialDelaySeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+      volumes:
+        - name: vault-ca
+          # Reuses the same vault-tls Secret Vault itself mounts
+          # (k8s/vault/generate-certs.sh) — just needs ca.crt to verify
+          # Vault's serving cert when the injector renders agent sidecar
+          # config.
+          secret:
+            secretName: vault-tls
+            items:
+              - key: ca.crt
+                path: ca.crt

@@ -1,0 +1,31 @@
+# K8s-native replacement for session_proxy.sh — NOT a replacement for what
+# it actually did. This is deliberately a lighter capability: WHO ran
+# `kubectl exec` against WHICH pod and WHEN, not a keystroke-level replay
+# of what happened inside the session. See k8s/README.md "session_proxy.sh
+# does not translate to K8s" for the full capability-gap disclosure — don't
+# present this as parity with the original tool anywhere in this repo.
+#
+# This is NOT a namespaced resource kubectl can apply — the API server
+# reads it from a local file via --audit-policy-file, a control-plane flag
+# k3s exposes through /etc/rancher/k3s/config.yaml (kube-apiserver-arg), not
+# through the K8s API. See k8s/README.md "Wiring the audit policy into k3s"
+# for the exact node-level steps this file alone doesn't accomplish.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+rules:
+  # Full request+response body for exec/attach/portforward — the "who did
+  # what, to which pod, when" trail this build is standing in for
+  # session_proxy.sh with.
+  - level: RequestResponse
+    resources:
+      - group: ""
+        resources: ["pods/exec", "pods/attach", "pods/portforward"]
+
+  # Metadata only (who/when/what-object, no bodies) for everything else —
+  # keeps the audit log from becoming enormous while this cluster also
+  # hosts keycloak-iam-lab and grc-p1 workloads generating unrelated
+  # traffic. Raise to RequestResponse for pam-sim's own secret/Vault-related
+  # objects specifically if that level of detail turns out to matter later.
+  - level: Metadata
+    omitStages:
+      - RequestReceived

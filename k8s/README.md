@@ -1,0 +1,302 @@
+# Wave 1: K8s + Vault (Agent Injector) + Prometheus + Grafana
+
+Build pass only — nothing here has been applied to the live cluster or to
+AWS. This documents what was built, why, and what's left before the
+walkthrough.
+
+## Layout
+
+```
+k8s/
+├── 00-namespace.yaml              # pam-sim namespace, labeled for the injector's namespaceSelector
+├── secrets.env.example            # copy to k8s/secrets.env (gitignored), fill in real values
+├── vault/
+│   ├── 00-serviceaccount-rbac.yaml    # vault SA + system:auth-delegator binding
+│   ├── 01-configmap.yaml              # vault.hcl — raft storage, awskms seal, telemetry
+│   ├── 02-statefulset.yaml            # headless + client Services, the StatefulSet itself
+│   └── generate-certs.sh              # mints vault-tls cert material (gitignored output)
+├── vault-injector/
+│   ├── 00-serviceaccount-rbac.yaml    # injector SA + webhook-patch ClusterRole
+│   ├── 01-deployment.yaml             # hashicorp/vault-k8s Deployment + Service
+│   └── 02-mutatingwebhookconfiguration.yaml
+├── vault-provision/                # greenfield IaC — see "Greenfield provisioning" below
+│   ├── 00-init-vault.sh            # NOT chained into provision-all.sh — see below
+│   ├── 01-enable-audit.sh
+│   ├── 02-enable-kv-engine.sh
+│   ├── 03-load-policies.sh
+│   ├── 04-setup-kubernetes-auth.sh
+│   ├── 05-setup-approle.sh
+│   ├── 06-setup-kubernetes-role.sh
+│   └── provision-all.sh            # runs 01-06 in order
+├── rotation-cronjob/                # rotate_password.py, containerized, K8s-side rotation only
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   └── cronjob.yaml
+├── audit/
+│   └── audit-policy.yaml           # kubectl exec audit capture — see "Session capture" below
+├── prometheus/
+│   ├── configmap.yaml
+│   ├── deployment.yaml
+│   └── pushgateway.yaml
+└── grafana/
+    ├── deployment.yaml
+    ├── datasources.yaml.example
+    ├── dashboards-configmap.yaml
+    └── dashboard.json
+
+aws/kms-vault-unseal/
+└── create-kms-key.sh               # NOT run yet — see "AWS KMS key" below
+```
+
+## Vault version pinned
+
+`hashicorp/vault:2.0.4` — verified directly against Docker Hub's registry
+API on 2026-08-17 (the date of this build), not guessed or carried over
+from prior knowledge. Full tag history pulled at build time showed:
+
+- `1.21.4` (the last 1.x line) pushed 2026-03-05
+- `2.0.0` pushed 2026-04-14 — a genuine major version bump, not a routine patch
+- `2.0.1` → `2.0.4` following monthly, most recent `2.0.4` pushed 2026-08-04
+- `latest` tag resolves to the same digest as `2.0.4`/`2.0` as of this check
+
+**Flag: this is a major version jump, not a patch update.** Every prior
+build artifact in this repo (SESSION_2_JOURNAL.md's AppRole commands,
+COMPLIANCE.md, THREAT_MODEL.md) was written against the Vault 1.x line.
+This build has no training-data knowledge of Vault 2.0's actual breaking
+changes (2.0.0 released after this assistant's knowledge cutoff), so
+anywhere this build made a specific claim about 2.0.4's behavior — the
+`seal "awskms"` stanza's env var names, the `vault-k8s` injector's CLI
+flags — it's flagged inline as unverified rather than asserted with
+confidence. **Read `hashicorp/vault`'s 2.0.0 changelog/upgrade guide
+before the first real `kubectl apply` of any of this**, specifically for
+raft storage format changes and awskms seal config changes. If that
+review turns up a blocker, pinning back to `1.21.4` is a one-line change
+in `k8s/vault/02-statefulset.yaml`.
+
+`hashicorp/vault-k8s:1.7.6` (the Agent Injector image) — same live check,
+pushed 2026-08-07.
+
+## AWS credentials — same account as grc-access-ai
+
+Reuses the account grc-access-ai's `cert_engine.py` already calls Bedrock
+and SNS with (`AWS_REGION=us-east-1`, default profile). Same posture as
+that repo's own `k8s/secrets.env.example`: plain K8s Secret, not
+IRSA/Pod Identity, because this is a single-node k3s lab, not EKS. Revisit
+if this cluster is ever EKS.
+
+## AWS KMS key — not yet created
+
+`aws/kms-vault-unseal/create-kms-key.sh` writes the `aws kms create-key`
+/ `create-alias` calls but **was not run against real AWS this pass**. A
+KMS CMK is a real, billed resource with a mandatory 7–30 day deletion
+waiting period if it's ever torn down — categorically different from
+generating local YAML/HCL, so it's left for you to run deliberately
+rather than folded into an unattended chain, consistent with this whole
+pass being build-only. Run it yourself when ready, then fill in
+`k8s/secrets.env` from its output.
+
+## Root token handling
+
+**No root token was generated this pass** — `vault operator init` only
+runs against a live, unsealed listener, and nothing was applied to a
+cluster. `k8s/vault-provision/00-init-vault.sh` is the script that will
+generate one, whenever this is actually deployed. Its design:
+
+- Deliberately **not** chained into `provision-all.sh` — it must be run
+  interactively, by a human watching the terminal, because the root token
+  and recovery key shares print exactly once and are never retrievable
+  again.
+- Nothing in this repo captures, logs, or writes that output to a file —
+  not even a gitignored one. The chain of custody is: your terminal, your
+  eyes, your password manager. Same rule applies to the recovery key
+  shares `vault operator init` also prints (auto-unseal via KMS means no
+  routine unseal keys are needed, but recovery keys still exist for
+  rekey/DR operations).
+- If your terminal session itself is captured somewhere persistent (tmux
+  scrollback that's logged, `script(1)`, a recorded screen share), clear
+  that too — the script can't control what's watching outside itself.
+
+## Creating the Secrets
+
+Two separate Secrets, pulling different keys out of the same
+`k8s/secrets.env` (copied from `secrets.env.example` and filled in) —
+don't collapse them into one `--from-env-file`, since `pam-sim-aws`
+should hold only AWS material:
+
+```bash
+kubectl create secret generic pam-sim-aws -n pam-sim \
+  --from-literal=AWS_ACCESS_KEY_ID="$(grep ^AWS_ACCESS_KEY_ID k8s/secrets.env | cut -d= -f2)" \
+  --from-literal=AWS_SECRET_ACCESS_KEY="$(grep ^AWS_SECRET_ACCESS_KEY k8s/secrets.env | cut -d= -f2)" \
+  --from-literal=AWS_REGION="$(grep ^AWS_REGION k8s/secrets.env | cut -d= -f2)" \
+  --from-literal=VAULT_AWSKMS_KEY_ID="$(grep ^VAULT_AWSKMS_KEY_ID k8s/secrets.env | cut -d= -f2)"
+
+kubectl create secret generic pam-sim-app-config -n pam-sim \
+  --from-literal=GRAFANA_ADMIN_PASSWORD="$(grep ^GRAFANA_ADMIN_PASSWORD k8s/secrets.env | cut -d= -f2)"
+
+kubectl create secret generic grafana-datasources -n pam-sim \
+  --from-file=datasources.yaml=k8s/grafana/datasources.yaml.example
+```
+
+Plus the TLS Secret from `k8s/vault/generate-certs.sh`'s own printed
+command, and the dashboard ConfigMap:
+
+```bash
+kubectl create configmap grafana-dashboards -n pam-sim \
+  --from-file=k8s/grafana/dashboard.json
+```
+
+## Reproducing this from scratch
+
+```bash
+# 1. Namespace + Secrets (see "Creating the Secrets" above)
+kubectl apply -f k8s/00-namespace.yaml
+
+# 2. Vault TLS material, then Vault itself
+bash k8s/vault/generate-certs.sh
+kubectl apply -f k8s/vault/
+
+# 3. Wait for vault-0 to report Running (it'll be NotReady/sealed until
+#    KMS auto-unseal completes — check `kubectl logs vault-0 -n pam-sim`
+#    for which seal it activated)
+kubectl rollout status statefulset/vault -n pam-sim
+
+# 4. Initialize (interactive — see "Root token handling" above)
+kubectl port-forward svc/vault 8200:8200 -n pam-sim &
+bash k8s/vault-provision/00-init-vault.sh
+export VAULT_TOKEN=<the root token you just captured>
+
+# 5. Everything else — audit device, KV engine, policies, K8s auth,
+#    AppRole, the K8s-auth role
+bash k8s/vault-provision/provision-all.sh
+
+# 6. Agent Injector
+kubectl apply -f k8s/vault-injector/
+
+# 7. Rotation CronJob image (build context is the repo root)
+docker build -f k8s/rotation-cronjob/Dockerfile -t pam-sim-rotate-password:latest .
+kubectl apply -f k8s/rotation-cronjob/
+
+# 8. Prometheus + Grafana
+kubectl apply -f k8s/prometheus/
+kubectl apply -f k8s/grafana/
+```
+
+## Session capture — session_proxy.sh does not translate to K8s
+
+This is a deliberate scope decision, not an oversight: `session_proxy.sh`'s
+SSH + `script`-utility keystroke capture has no pod analog (pods don't run
+sshd), so it was **not adapted or forced into this wave**.
+
+The replacement, `k8s/audit/audit-policy.yaml`, captures `kubectl exec` /
+`attach` / `portforward` events at `RequestResponse` level — who, against
+which pod, when. **This is intentionally a lighter capability than the
+original tool, not a replacement with equivalent depth.** It records that
+a privileged session happened and its full request/response envelope; it
+does not record keystrokes or terminal output inside that session. Don't
+present this anywhere as parity with `session_proxy.sh` — it isn't one.
+
+**This file alone does nothing** — the K8s API server reads audit policy
+from a local file via `--audit-policy-file`, a control-plane flag, not
+something `kubectl apply` can set. Wiring it into this cluster's k3s
+means editing `/etc/rancher/k3s/config.yaml` on the node
+(`rhel10-iam.local`, the same VM running keycloak-iam-lab and grc-p1) to
+add:
+
+```yaml
+kube-apiserver-arg:
+  - "audit-policy-file=/etc/rancher/k3s/pam-sim-audit-policy.yaml"
+  - "audit-log-path=/var/log/k3s-audit.log"
+```
+
+with `k8s/audit/audit-policy.yaml` copied to that node path, then
+restarting k3s. This is a **shared control-plane change** — it affects
+audit logging for the whole cluster, not just the `pam-sim` namespace, so
+it needs the same scrutiny as any other node-level change to a cluster
+also hosting keycloak-iam-lab and grc-p1. Not done as part of this build
+pass; flagged as the one step here that genuinely reaches outside this
+repo's own footprint.
+
+## rotation.log/rotation.hash don't carry over
+
+The host-based build's SHA-256 tamper-evidence trick
+(`rotate_password.py`'s `append_tamper_safeguard()`) writes to a local
+file that's meant to accumulate and be checked over time. Inside the K8s
+CronJob, `PAM_SIM_LOG_FILE=/tmp/rotation.log` is ephemeral — it's gone the
+moment the Job's pod is garbage collected, so `rotation.hash` proves
+nothing was tampered with *within one run*, but there's no persistent log
+across runs to protect. The evidentiary value this had on the host does
+not carry over as-is. Vault's own audit log (KV writes to `pam/data/linux/svc-deploy`)
+and the `pam_sim_rotation_total` Pushgateway metric are the durable signal
+for the K8s target — the local log file is now just a debugging aid for a
+single run, not an audit artifact. Not fixed further this wave; flagged so
+it isn't mistaken for having the same guarantee the host version had.
+
+## AppRole login failures — not implementable this wave
+
+The Grafana dashboard asked for a panel on this; it's a text panel
+explaining the gap instead of a graph. Standard OSS Vault Prometheus
+telemetry doesn't expose per-auth-method login failure counts — the
+closest-named metric (`vault_audit_log_request_failure`) measures audit
+device *write* failures, not authentication failures, and using it would
+have been wrong, not just approximate. The real signal is in the Vault
+audit log (enabled by `01-enable-audit.sh`, written to container stdout),
+correlated for `auth/approle/login` failures — which needs a log pipeline
+(Loki + Promtail or similar) that is **not in Wave 1 scope** (Prometheus +
+Grafana only). Candidate for Wave 2.
+
+## Grafana panels are unverified against live data
+
+Same posture grc-access-ai's own `k8s/README.md` takes for its dashboard:
+seal status (`vault_core_unsealed`) is a long-standing, stable metric this
+build has real confidence in. The secret-access-rate panel
+(`vault_core_handle_request_count`) is a best-effort guess at what Vault
+2.0.4's telemetry actually exposes — confirm against a live
+`/v1/sys/metrics?format=prometheus` dump before trusting it. The
+rotation-success/failure panel is this build's own instrumentation
+(`pam_sim_rotation_total`), so that one's authoritative.
+
+## Deviations from the literal request
+
+- **Root token**: the request asked for the value to be reported back in
+  this summary. Since this was a build-only pass with nothing applied to
+  a cluster, no `vault operator init` ever ran and no token exists yet —
+  there is nothing to report. `00-init-vault.sh` is built so that when you
+  do run it for real, you capture the token yourself directly from your
+  own terminal, per "Root token handling" above.
+- **AWS KMS key**: not created (see "AWS KMS key" above) — the script to
+  create it is built and ready, but creating real billed AWS
+  infrastructure was treated as outside "build pass only," the same as
+  not touching the live cluster.
+- **Rotation CronJob, Dockerfile, Pushgateway**: not explicitly
+  requested as their own line item, but built anyway — without them,
+  the "AppRole role provisioning," "rotation should only do Vault-side
+  writes," and "rotation success/failure in Grafana" asks had nothing to
+  actually connect to each other. Flagging this as an addition, not a
+  silent scope expansion.
+- **Ingress**: not added, per the explicit "confirm before adding any
+  Ingress" instruction — this wave is port-forward-only. No `.lab`
+  hostname decision needed yet as a result.
+
+## Known gaps / decisions needed before the walkthrough
+
+1. Confirm the Vault 2.0.0 upgrade guide doesn't blow up the `seal
+   "awskms"` config or raft storage assumptions in `k8s/vault/01-configmap.yaml`
+   before the first real deploy — see "Vault version pinned" above.
+2. Confirm `vault-k8s:1.7.6`'s actual CLI flags match
+   `k8s/vault-injector/01-deployment.yaml`'s `args:` list (`-tls-auto`,
+   `-tls-auto-hosts`, etc.) — built from prior knowledge of the 1.x line,
+   not verified against this specific version.
+3. Confirm the Injector annotations on `k8s/rotation-cronjob/cronjob.yaml`
+   (`agent-pre-populate-only`, `agent-inject-token`, `agent-extra-secret`
+   + `ca-cert`) actually produce `/vault/secrets/token` the way
+   `rotate_password.py`'s `VAULT_TOKEN_FILE` default expects.
+4. Decide whether to actually run `aws/kms-vault-unseal/create-kms-key.sh`
+   before or during the walkthrough, and who owns the narrower
+   KMS-only IAM policy it recommends over reusing the Bedrock/SNS
+   credentials wholesale.
+5. Decide the CronJob schedule in `k8s/rotation-cronjob/cronjob.yaml`
+   (currently a `0 3 * * *` placeholder, not a decision).
+6. Decide whether wiring the k3s audit policy (a control-plane change
+   affecting keycloak-iam-lab and grc-p1 too, not just this namespace) is
+   in scope for this walkthrough or a separate, more carefully-timed
+   change.

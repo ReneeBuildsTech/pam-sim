@@ -1,0 +1,80 @@
+# Raft integrated storage (not the single-node `storage "file"` backend
+# the host-based build used) — this is the production-shaped path the
+# root README's "Known Limitations" table already named as the remediation
+# for the single-node file backend, so Wave 1 starts on it directly rather
+# than migrating later. Still a single node (vault-0) this wave: `retry_join`
+# stanzas for a 3-node cluster are a real follow-up, not done here — adding
+# replicas beyond 1 to 02-statefulset.yaml today would NOT form a working
+# cluster on its own.
+#
+# api_addr / cluster_addr are hardcoded to vault-0's stable per-pod DNS name
+# rather than templated, because this is a single-replica StatefulSet this
+# wave — the ordinal-0 hostname is the only one that will ever exist. This
+# breaks the moment replicas > 1 (each pod needs ITS OWN hostname in these
+# fields); scaling to a real raft cluster needs either a startup wrapper
+# script that sed's $HOSTNAME into this file per-pod, or a move to the
+# official Helm chart's templating. Flagged, not solved, this wave.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-config
+  namespace: pam-sim
+data:
+  vault.hcl: |
+    ui = true
+
+    storage "raft" {
+      path    = "/vault/data"
+      node_id = "vault-0"
+    }
+
+    listener "tcp" {
+      address       = "[::]:8200"
+      tls_cert_file = "/vault/tls/tls.crt"
+      tls_key_file  = "/vault/tls/tls.key"
+    }
+
+    # AWS KMS auto-unseal. kms_key_id intentionally left out of this
+    # stanza — Vault reads it (and region/access_key/secret_key) from the
+    # VAULT_AWSKMS_SEAL_KEY_ID / AWS_REGION / AWS_ACCESS_KEY_ID /
+    # AWS_SECRET_ACCESS_KEY env vars set on the container
+    # (02-statefulset.yaml, sourced from the pam-sim-aws Secret built from
+    # k8s/secrets.env). Keeping the key ID out of the ConfigMap means it's
+    # not sitting in plaintext in a K8s object that's easy to `kubectl get
+    # -o yaml` and copy around — it's still not a secret in the sense the
+    # KMS key ID isn't sensitive on its own, but this keeps one fewer place
+    # it's written down.
+    #
+    # NOT YET VERIFIED against Vault 2.0.4 specifically — this stanza and
+    # its env var names have been stable across the Vault 1.x line for
+    # years, but 2.0 is a major version this build has no prior experience
+    # with (see k8s/README.md "Vault 2.0 — major version, unverified").
+    # Confirm against the live `vault server` startup log (it names which
+    # seal it activated) before trusting this actually engaged KMS unseal.
+    seal "awskms" {}
+
+    telemetry {
+      prometheus_retention_time = "24h"
+      disable_hostname          = true
+      # Lets Prometheus scrape /v1/sys/metrics without a Vault token.
+      # Deliberate lab tradeoff, not a default to carry into a real
+      # deployment — see k8s/README.md "Unauthenticated Vault metrics
+      # endpoint" for the reasoning and what to do instead (NetworkPolicy
+      # restricting scrape access, or an authenticated ServiceMonitor with
+      # a scoped token) before this goes anywhere beyond a lab.
+      unauthenticated_metrics_access = true
+    }
+
+    api_addr     = "https://vault-0.vault-internal.pam-sim.svc.cluster.local:8200"
+    cluster_addr = "https://vault-0.vault-internal.pam-sim.svc.cluster.local:8200"
+
+    default_lease_ttl = "1h"
+    max_lease_ttl      = "8h"
+
+    # Containers don't swap and rarely get CAP_IPC_LOCK without a
+    # privileged securityContext — disabling mlock (rather than granting
+    # the capability) is Vault's own documented recommendation for
+    # containerized deployments. Paired with SKIP_SETCAP=true on the
+    # container (02-statefulset.yaml) so the image's entrypoint doesn't
+    # even attempt the setcap call.
+    disable_mlock = true

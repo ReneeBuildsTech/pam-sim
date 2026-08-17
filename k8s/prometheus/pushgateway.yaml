@@ -1,0 +1,45 @@
+# Same pattern as grc-access-ai/k8s/prometheus/pushgateway.yaml — a
+# short-lived CronJob (k8s/rotation-cronjob/) can't be scraped directly
+# (it's not running when Prometheus polls), so it pushes its
+# pam_sim_rotation_total counter here instead, and Prometheus scrapes THIS
+# instead of the CronJob's pods.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pushgateway
+  namespace: pam-sim
+spec:
+  selector:
+    app: pushgateway
+  ports:
+    - name: http
+      port: 9091
+      targetPort: 9091
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pushgateway
+  namespace: pam-sim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pushgateway
+  template:
+    metadata:
+      labels:
+        app: pushgateway
+    spec:
+      containers:
+        - name: pushgateway
+          image: docker.io/prom/pushgateway:v1.11.0
+          ports:
+            - containerPort: 9091
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi

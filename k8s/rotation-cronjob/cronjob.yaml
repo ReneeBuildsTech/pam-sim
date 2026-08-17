@@ -1,0 +1,81 @@
+# Injector annotations below are this build's best-effort translation of
+# the documented vault-k8s pattern for a Job/CronJob workload — NOT
+# verified against a live vault-k8s:1.7.6 injector (see k8s/README.md
+# "Vault 2.0 — major version, unverified"). Two annotations matter most
+# for correctness here and are worth double-checking first if this doesn't
+# work as expected:
+#   - agent-pre-populate-only: without it, the injected vault-agent SIDECAR
+#     runs forever, and a Job/CronJob pod never reaches Completed — the
+#     annotation makes the agent run once as an init container instead.
+#   - agent-inject-token: writes the raw client token to
+#     /vault/secrets/token (rotate_password.py's VAULT_TOKEN_FILE default)
+#     rather than a templated secret file.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rotate-password
+  namespace: pam-sim
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: rotate-password
+  namespace: pam-sim
+spec:
+  # Adjust to whatever cadence the scope session lands on — the original
+  # host-based script had no fixed schedule (it was invoked manually).
+  # Daily is a placeholder, not a decision.
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          annotations:
+            vault.hashicorp.com/agent-inject: "true"
+            vault.hashicorp.com/role: "pam-rotation-k8s"
+            vault.hashicorp.com/agent-inject-token: "true"
+            vault.hashicorp.com/agent-pre-populate-only: "true"
+            vault.hashicorp.com/agent-extra-secret: "vault-tls"
+            vault.hashicorp.com/ca-cert: "/vault/custom/vault-tls/ca.crt"
+        spec:
+          serviceAccountName: rotate-password
+          restartPolicy: Never
+          containers:
+            - name: rotate-password
+              # Build from repo root: docker build -f
+              # k8s/rotation-cronjob/Dockerfile -t pam-sim-rotate-password:latest .
+              # (the Dockerfile COPYs scripts/rotate_password.py from
+              # outside its own directory, so the build context matters).
+              image: pam-sim-rotate-password:latest
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: VAULT_ADDR
+                  value: "https://vault.pam-sim.svc.cluster.local:8200"
+                - name: VAULT_CACERT
+                  value: "/vault/tls/ca.crt"
+                - name: PAM_SIM_TARGET
+                  value: "k8s"
+                - name: PAM_SIM_LOG_FILE
+                  value: "/tmp/rotation.log"
+                - name: PUSHGATEWAY_URL
+                  value: "http://pushgateway.pam-sim.svc.cluster.local:9091"
+              volumeMounts:
+                - name: vault-ca
+                  mountPath: /vault/tls
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 128Mi
+          volumes:
+            - name: vault-ca
+              secret:
+                secretName: vault-tls
+                items:
+                  - key: ca.crt
+                    path: ca.crt

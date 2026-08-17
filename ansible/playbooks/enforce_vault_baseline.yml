@@ -14,7 +14,14 @@
       user:
         name: svc-deploy
         state: present
-        shell: /bin/bash
+        # Was /bin/bash — contradicted the nologin shell README.md and
+        # COMPLIANCE.md both documented, and existed only because
+        # session_proxy.sh's SSH-based capture needed an interactive shell
+        # to work at all. The K8s Wave 1 replacement
+        # (k8s/audit/audit-policy.yaml, capturing kubectl exec instead of
+        # SSH sessions) has no such requirement, so this account can
+        # finally match what the docs have claimed about it all along.
+        shell: /sbin/nologin
 
     - name: Open Vault UI port in firewalld
       firewalld:

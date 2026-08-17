@@ -1,0 +1,152 @@
+# vault-internal (headless) gives vault-0 its stable DNS name
+# (vault-0.vault-internal.pam-sim.svc.cluster.local), which
+# 01-configmap.yaml's api_addr/cluster_addr hardcode. vault (ClusterIP) is
+# the normal client-facing address — used by port-forward, the provisioning
+# scripts, the Injector, and Prometheus's scrape target.
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault-internal
+  namespace: pam-sim
+  labels:
+    app: vault
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: vault
+  ports:
+    - name: https
+      port: 8200
+      targetPort: 8200
+    - name: cluster
+      port: 8201
+      targetPort: 8201
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault
+  namespace: pam-sim
+  labels:
+    app: vault
+spec:
+  selector:
+    app: vault
+  ports:
+    - name: https
+      port: 8200
+      targetPort: 8200
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: vault
+  namespace: pam-sim
+spec:
+  serviceName: vault-internal
+  replicas: 1 # see 01-configmap.yaml's raft/api_addr comment — do not bump
+              # without first solving per-pod api_addr/cluster_addr
+  selector:
+    matchLabels:
+      app: vault
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 5Gi
+  template:
+    metadata:
+      labels:
+        app: vault
+    spec:
+      serviceAccountName: vault
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: vault
+          # Current stable image as of this build pass (verified against
+          # Docker Hub's registry API directly, 2026-08-17) — see
+          # k8s/README.md "Vault version pinned" for the full version
+          # history check and the major-version caveat.
+          image: hashicorp/vault:2.0.4
+          command: ["vault"]
+          args: ["server", "-config=/vault/config/vault.hcl"]
+          ports:
+            - name: https
+              containerPort: 8200
+            - name: cluster
+              containerPort: 8201
+          env:
+            - name: VAULT_ADDR
+              value: "https://127.0.0.1:8200"
+            - name: VAULT_CACERT
+              value: "/vault/tls/ca.crt"
+            - name: SKIP_SETCAP
+              value: "true"
+            - name: AWS_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: pam-sim-aws
+                  key: AWS_REGION
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pam-sim-aws
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: pam-sim-aws
+                  key: AWS_SECRET_ACCESS_KEY
+            - name: VAULT_AWSKMS_SEAL_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: pam-sim-aws
+                  key: VAULT_AWSKMS_KEY_ID
+          volumeMounts:
+            - name: config
+              mountPath: /vault/config
+            - name: tls
+              mountPath: /vault/tls
+              readOnly: true
+            - name: data
+              mountPath: /vault/data
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # No livenessProbe deliberately — a restart mid-unseal or
+          # mid-raft-join would just re-trigger the same wait, and killing
+          # the pod for being sealed (a legitimate, expected state right
+          # after a restart before auto-unseal completes) would loop it.
+          # Same reasoning HashiCorp's own Helm chart uses for the server
+          # StatefulSet.
+          readinessProbe:
+            httpGet:
+              path: /v1/sys/health?standbyok=true&uninitcode=204
+              port: 8200
+              scheme: HTTPS
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: config
+          configMap:
+            name: vault-config
+        - name: tls
+          secret:
+            # Created out-of-band from k8s/vault/generate-certs.sh output —
+            # deliberately NOT a manifest in this repo, since it holds a
+            # private key. See k8s/README.md "TLS certs" for the exact
+            # kubectl create secret command.
+            secretName: vault-tls

@@ -244,6 +244,33 @@ Hardening Profile Summary: Passed: 12 | Failed: 0
 
 ---
 
+## Wave 1: Kubernetes + Vault Agent Injector (in progress, build pass only)
+
+`k8s/` contains a build-only pass at moving Vault onto K8s (StatefulSet +
+raft storage + AWS KMS auto-unseal), standing up the Kubernetes auth
+method the Vault Agent Injector requires, and adding Prometheus + Grafana.
+Nothing here has been applied to a live cluster yet — see
+[`k8s/README.md`](k8s/README.md) for the full build log, what's verified
+vs. best-effort (Vault 2.0 is a major-version jump this build has no prior
+experience with), and the decisions still open before a walkthrough.
+
+Directly resolves two items from this table: **Single-node Vault** →
+raft storage backend (`k8s/vault/01-configmap.yaml`, still one node this
+wave — see that file's comment on what 3-node raft actually requires),
+and **Manual unseal** → AWS KMS auto-unseal (seal stanza in the same
+file; `vault-init.txt` is a host-based-only concept going forward for the
+K8s target).
+
+**Session proxy is explicitly NOT carried forward as-is.**
+`session_proxy.sh`'s SSH+keystroke-capture approach has no pod analog;
+the K8s replacement is API-server audit logging scoped to `kubectl exec`
+events (who/what pod/when — request-and-response envelope, not a
+keystroke replay). This is a real capability step down from the original
+tool, disclosed as such in `k8s/README.md`, not something to read as
+equivalent to the "Session proxy" row above.
+
+---
+
 ## AI Security Forward-Link
 
 P2 generates four independent audit log streams: Vault API events, rotation history, Ansible execution logs, and privileged session captures. In a future iteration, these feed an **AI-assisted privileged access anomaly detection layer** that:
@@ -323,6 +350,8 @@ pam-sim/
 │   └── start_pam_sim.sh               # Environment startup and unseal wrapper
 ├── vault-config/
 │   └── vault.hcl.example               # Vault listener config template — vault.hcl is generated at first run (gitignored, path is machine-specific)
+├── k8s/                                 # Wave 1 — K8s + Vault Agent Injector + Prometheus + Grafana (build pass only, see k8s/README.md)
+├── aws/kms-vault-unseal/                # KMS key creation for Vault auto-unseal (not yet run — see k8s/README.md)
 ├── web/
 │   ├── app.py                          # Flask audit dashboard
 │   └── templates/

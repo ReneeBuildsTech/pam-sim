@@ -1,0 +1,44 @@
+# caBundle is deliberately empty — the injector Deployment patches this
+# object with its self-generated CA at startup (see 00-serviceaccount-rbac.yaml
+# comment). If the injector pod is ever deleted and slow to restart, admission
+# for THIS webhook fails; failurePolicy: Ignore means pods without the
+# vault.hashicorp.com/agent-inject annotation are unaffected, and pods WITH
+# it just don't get a sidecar injected rather than being blocked from
+# scheduling entirely. That's the right default for a lab — revisit to
+# Fail if agent-injected secrets become load-bearing for something that
+# must never start without them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: pam-sim-vault-agent-injector-cfg
+  labels:
+    app: vault-agent-injector
+webhooks:
+  - name: vault.hashicorp.com
+    clientConfig:
+      service:
+        name: pam-sim-vault-agent-injector-svc
+        namespace: pam-sim
+        path: "/mutate"
+      caBundle: ""
+    rules:
+      - operations: ["CREATE"]
+        apiGroups: [""]
+        apiVersions: ["v1"]
+        resources: ["pods"]
+    failurePolicy: Ignore
+    sideEffects: None
+    admissionReviewVersions: ["v1"]
+    namespaceSelector:
+      matchLabels:
+        # Matches the label set on k8s/00-namespace.yaml. Only pods in
+        # namespaces that opt in get evaluated at all — keeps this webhook
+        # from touching keycloak/grc-p1/default on the same shared k3s
+        # cluster. Combined with the per-pod objectSelector below (still
+        # required even within pam-sim) so injection is opt-in twice over.
+        vault-injection: enabled
+    objectSelector:
+      matchExpressions:
+        - key: vault.hashicorp.com/agent-inject
+          operator: In
+          values: ["true"]
