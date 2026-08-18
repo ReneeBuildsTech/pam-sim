@@ -19,6 +19,7 @@ vault write auth/kubernetes/role/pam-rotation-k8s \
   bound_service_account_names=rotate-password \
   bound_service_account_namespaces=pam-sim \
   policies=cpm-rotation \
+  audience=https://kubernetes.default.svc.cluster.local \
   ttl=20m
 
 echo "[OK] Kubernetes auth role 'pam-rotation-k8s' bound to ServiceAccount"
