@@ -1,8 +1,12 @@
 # Wave 1: K8s + Vault (Agent Injector) + Prometheus + Grafana
 
-Build pass only — nothing here has been applied to the live cluster or to
-AWS. This documents what was built, why, and what's left before the
-walkthrough.
+Mostly a build pass — most of this has not been applied to the live
+cluster or to AWS. The exception, applied 2026-08-18: `k8s/00-namespace.yaml`
+(the `vault-injection: enabled` label was missing from the live namespace)
+and `k8s/vault-injector/` (the Agent Injector itself — see "Known gaps"
+item 2 below for the real flag-mismatch bug that surfaced doing so and
+how it was fixed). Everything else below is still unapplied. This
+documents what was built, why, and what's left before the walkthrough.
 
 ## Layout
 
@@ -335,14 +339,53 @@ rotation-success/failure panel is this build's own instrumentation
    `vault operator generate-root` needs `enable_unauthenticated_access`
    added to `vault.hcl` now that `sys/generate-root` is authenticated by
    default (2.0.0) — not confirmed against a live instance yet.
-2. Confirm `vault-k8s:1.7.6`'s actual CLI flags match
-   `k8s/vault-injector/01-deployment.yaml`'s `args:` list (`-tls-auto`,
-   `-tls-auto-hosts`, etc.) — built from prior knowledge of the 1.x line,
-   not verified against this specific version.
-3. Confirm the Injector annotations on `k8s/rotation-cronjob/cronjob.yaml`
-   (`agent-pre-populate-only`, `agent-inject-token`, `agent-extra-secret`
-   + `ca-cert`) actually produce `/vault/secrets/token` the way
-   `rotate_password.py`'s `VAULT_TOKEN_FILE` default expects.
+2. ~~Confirm `vault-k8s:1.7.6`'s actual CLI flags~~ — **done, 2026-08-18.**
+   The injector was applied to the live cluster and crash-looped on the
+   first try (`flag provided but not defined: -vault-addr`); the real
+   flag is `-vault-address`, and there is no file-path flag for the Vault
+   CA cert at all (`-vault-ca-cert=/vault/tls/ca.crt` doesn't exist) —
+   only `-vault-cacert-bytes`, which takes inline PEM content. Fixed in
+   `k8s/vault-injector/01-deployment.yaml` (container now runs via
+   `sh -c` so `$(cat /vault/tls/ca.crt)` can feed the bytes flag);
+   `-tls-auto`/`-tls-auto-hosts` were the only two guesses that held up
+   unchanged. Pod is `1/1 Running`, and the webhook's `caBundle` is
+   confirmed self-patched by the injector (non-empty, ~1100 chars).
+3. ~~Confirm the Injector annotations on `k8s/rotation-cronjob/cronjob.yaml`~~
+   — **done, 2026-08-18, three bugs deep.** Getting a rotation Job to
+   actually complete required fixing three separate, compounding issues
+   found by live testing, not by inspection:
+   - The webhook's `objectSelector` in
+     `k8s/vault-injector/02-mutatingwebhookconfiguration.yaml` matched
+     `vault.hashicorp.com/agent-inject` as a **label** — but it's only ever
+     set as an **annotation**, and `objectSelector` can only see labels
+     (Kubernetes API semantics). It could never match any pod, ever; the
+     API server was filtering every admission request out locally before
+     the webhook was called at all (confirmed: injector logs showed zero
+     requests across two prior test Jobs, despite the pods' annotations
+     being correct). Removed the `objectSelector` — the injector's own
+     `/mutate` handler already reads the annotation at runtime and no-ops
+     without it, same as the official Helm chart's webhook.
+   - `vault.hashicorp.com/ca-cert: "/vault/custom/vault-tls/ca.crt"` was
+     wrong — `agent-extra-secret` mounts the named Secret's keys directly
+     at `/vault/custom` (no per-secret subdirectory). Fixed to
+     `/vault/custom/ca.crt`, confirmed against the injected pod's actual
+     `volumeMounts`.
+   - Even with the token successfully written, the app container got
+     `Permission denied` reading it: the injector writes
+     `/vault/secrets/token` as `100:1000` (its own default uid/gid), but
+     the Dockerfile's `useradd -r -u 1000 rotator` landed on gid `999`,
+     not `1000` — no overlap. Fixed with
+     `vault.hashicorp.com/agent-run-as-group: "999"` rather than touching
+     the image.
+
+   A full rotation Job now completes end-to-end: `[OK] Password rotated
+   for svc-deploy`. Also hit and worked around, not a code bug: the
+   `pam-sim-rotate-password:latest` image vanished from this node's
+   containerd store between test runs (likely image GC on an unpinned,
+   unused image) — `podman build` + `podman save` + `k3s ctr images
+   import` re-seeded it. Building this into a real image-loading step
+   (or a registry) is worth doing before this is relied on again, rather
+   than re-importing by hand each time.
 4. Decide whether to actually run `aws/kms-vault-unseal/create-kms-key.sh`
    before or during the walkthrough, and who owns the narrower
    KMS-only IAM policy it recommends over reusing the Bedrock/SNS

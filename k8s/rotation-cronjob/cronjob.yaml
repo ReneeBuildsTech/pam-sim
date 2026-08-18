@@ -38,7 +38,21 @@ spec:
             vault.hashicorp.com/agent-inject-token: "true"
             vault.hashicorp.com/agent-pre-populate-only: "true"
             vault.hashicorp.com/agent-extra-secret: "vault-tls"
-            vault.hashicorp.com/ca-cert: "/vault/custom/vault-tls/ca.crt"
+            # agent-extra-secret mounts the named Secret's keys directly at
+            # /vault/custom (no per-secret subdirectory) — confirmed live
+            # 2026-08-18 via the injected pod's actual volumeMounts, after
+            # the original /vault/custom/vault-tls/ca.crt guess produced
+            # "no such file or directory" on vault-agent-init.
+            vault.hashicorp.com/ca-cert: "/vault/custom/ca.crt"
+            # Without this, the injector writes /vault/secrets/token as
+            # 100:1000 (its own -run-as-user/-run-as-group defaults, the
+            # "vault" uid/gid) — but this image's rotator user (Dockerfile:
+            # `useradd -r -u 1000 rotator`) landed on gid 999, not 1000, so
+            # the app container got EACCES reading its own token. Confirmed
+            # live 2026-08-18 via a debug pod: matching the write group to
+            # rotator's actual gid (999) fixes it without touching the
+            # image.
+            vault.hashicorp.com/agent-run-as-group: "999"
         spec:
           serviceAccountName: rotate-password
           restartPolicy: Never
@@ -48,7 +62,11 @@ spec:
               # k8s/rotation-cronjob/Dockerfile -t pam-sim-rotate-password:latest .
               # (the Dockerfile COPYs scripts/rotate_password.py from
               # outside its own directory, so the build context matters).
-              image: pam-sim-rotate-password:latest
+              # localhost/ prefix required: Podman tags local builds as
+              # localhost/<name>, and without it kubelet can't find the
+              # image even though it exists locally (same gotcha already
+              # root-caused on grc-access-ai).
+              image: localhost/pam-sim-rotate-password:latest
               imagePullPolicy: IfNotPresent
               env:
                 - name: VAULT_ADDR

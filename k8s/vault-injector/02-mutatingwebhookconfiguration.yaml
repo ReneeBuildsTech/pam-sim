@@ -34,11 +34,21 @@ webhooks:
         # Matches the label set on k8s/00-namespace.yaml. Only pods in
         # namespaces that opt in get evaluated at all — keeps this webhook
         # from touching keycloak/grc-p1/default on the same shared k3s
-        # cluster. Combined with the per-pod objectSelector below (still
-        # required even within pam-sim) so injection is opt-in twice over.
+        # cluster.
         vault-injection: enabled
-    objectSelector:
-      matchExpressions:
-        - key: vault.hashicorp.com/agent-inject
-          operator: In
-          values: ["true"]
+    # No objectSelector: the per-pod opt-in
+    # (vault.hashicorp.com/agent-inject=true) is only ever set as an
+    # ANNOTATION by consumers (k8s/rotation-cronjob/cronjob.yaml included) —
+    # objectSelector can only match metadata.labels, never
+    # metadata.annotations (Kubernetes API semantics, not vault-k8s-
+    # specific: https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/#matching-requests-objectselector).
+    # An objectSelector on this key was here before and could never match
+    # any pod, ever — confirmed live 2026-08-18: two test Jobs' pods carried
+    # the annotation correctly but zero labels, and the injector's logs
+    # showed no request at all, meaning the API server filtered every
+    # single admission request out locally before the webhook was ever
+    # called. The real vault-k8s injector already does this same opt-in
+    # check itself, at runtime, by reading the annotation inside its
+    # /mutate handler and no-op'ing if it's absent — that's the actual
+    # second gate; the official Helm chart's webhook doesn't add an
+    # objectSelector on it either, because it structurally can't.
