@@ -230,24 +230,93 @@ present this anywhere as parity with `session_proxy.sh` — it isn't one.
 
 **This file alone does nothing** — the K8s API server reads audit policy
 from a local file via `--audit-policy-file`, a control-plane flag, not
-something `kubectl apply` can set. Wiring it into this cluster's k3s
-means editing `/etc/rancher/k3s/config.yaml` on the node
-(`rhel10-iam.local`, the same VM running keycloak-iam-lab and grc-p1) to
-add:
+something `kubectl apply` can set. This is a **shared control-plane
+change** — it affects audit logging for the whole cluster, not just the
+`pam-sim` namespace, so it needs the same scrutiny as any other node-level
+change to a cluster also hosting keycloak-iam-lab and grc-p1.
 
-```yaml
-kube-apiserver-arg:
-  - "audit-policy-file=/etc/rancher/k3s/pam-sim-audit-policy.yaml"
-  - "audit-log-path=/var/log/k3s-audit.log"
+### Wiring the audit policy into k3s
+
+Verified 2026-08-18 against the primary sources
+([k3s hardening guide](https://docs.k3s.io/security/hardening-guide),
+[k3s server CLI reference](https://docs.k3s.io/cli/server)) rather than
+assumed — k3s has changed config file conventions across versions before,
+and the path this repo originally guessed
+(`/etc/rancher/k3s/pam-sim-audit-policy.yaml`) turned out to be wrong: the
+conventional location for the policy file itself is
+`/var/lib/rancher/k3s/server/`, not `/etc/rancher/k3s/` (that path is for
+`config.yaml` itself and other node-level config, not the policy content).
+
+**Files written to `rhel10-iam.local` on 2026-08-18** (file creation only —
+config is inert until k3s restarts, and the restart has deliberately **not**
+been run yet):
+
+- `/var/lib/rancher/k3s/server/logs/` — created `700 root:root`, per the
+  hardening guide's explicit setup step (the API server user needs to
+  write here; nothing else should read it).
+- `/var/lib/rancher/k3s/server/audit-policy.yaml` — deployed copy of this
+  file's `rules:` (byte-identical below the comment header). Source of
+  truth is still `k8s/audit/audit-policy.yaml` in this repo — edit there
+  and redeploy, don't hand-edit the node copy.
+- `/etc/rancher/k3s/config.yaml` (didn't exist before this):
+
+  ```yaml
+  kube-apiserver-arg:
+    - "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
+    - "audit-log-maxage=30"
+    - "audit-log-maxbackup=10"
+    - "audit-log-maxsize=100"
+    - "audit-policy-file=/var/lib/rancher/k3s/server/audit-policy.yaml"
+  ```
+
+  `kube-apiserver-arg` is a real, documented, repeatable k3s server flag
+  (`--kube-apiserver-arg`, "Customized flag for kube-apiserver process");
+  the YAML list form above is k3s's standard mapping for repeatable CLI
+  flags. Validated with `python3 -c "import yaml; yaml.safe_load(...)"` —
+  parses clean.
+
+**To activate** (not yet run):
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart k3s.service
 ```
 
-with `k8s/audit/audit-policy.yaml` copied to that node path, then
-restarting k3s. This is a **shared control-plane change** — it affects
-audit logging for the whole cluster, not just the `pam-sim` namespace, so
-it needs the same scrutiny as any other node-level change to a cluster
-also hosting keycloak-iam-lab and grc-p1. Not done as part of this build
-pass; flagged as the one step here that genuinely reaches outside this
-repo's own footprint.
+`daemon-reload` only matters if the systemd unit file itself changed
+(it hasn't here — only `/etc/rancher/k3s/config.yaml`, which k3s rereads
+on its own restart), but it's what the hardening guide documents and it's
+harmless either way.
+
+**What the restart actually does to this node**, checked directly against
+this host rather than assumed:
+
+- `systemctl show k3s.service` on `rhel10-iam.local` confirms
+  `KillMode=process` — systemd signals only the main `k3s` process, not its
+  full cgroup. `containerd` and the `containerd-shim` processes supervising
+  every running pod's actual containers are **not** killed by this restart;
+  this is deliberate k3s design (a single `k3s server` process bundles the
+  control plane and, per the CLI docs, "servers also run an agent" — the
+  kubelet — in the same binary, but containerd is kept as a separate child
+  specifically so pods survive a k3s restart). **Running pods on this
+  node — `vault-0`, `vault-agent-injector`, anything from
+  keycloak-iam-lab or grc-p1 — are not restarted or interrupted.**
+- What *is* unavailable for the restart window: the API server itself
+  (`kubectl`, any active watches/leader elections, the vault-agent-injector
+  admission webhook, new pod scheduling or CronJob triggers). This host's
+  own `journalctl -u k3s` from its last real start (2026-08-17 14:11:17 →
+  "k3s is up and running" at 14:11:25) shows **~8 seconds** from process
+  start to API-server-ready. A restart (warm state, not a cold/first boot)
+  should be similar or faster — but that's this node's own most recent
+  data point, not a guarantee.
+- Not yet checked: whether any of keycloak-iam-lab's or grc-p1's own
+  workloads have active leader-election loops or long-lived watches that
+  would log errors (harmless, but noisy) during that ~8s gap. Worth a
+  quick look at their pods before actually running the restart, since
+  they're out of this repo's own visibility.
+
+Run the restart yourself when ready — this build stopped short of it
+deliberately, consistent with treating any control-plane change to a
+shared cluster as something to confirm rather than do unattended.
 
 ## rotation.log/rotation.hash don't carry over
 

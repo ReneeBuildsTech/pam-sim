@@ -1,13 +1,21 @@
-# Flags below match the injector CLI surface as of the vault-k8s 1.x line
-# this build has prior knowledge of (-tls-auto self-patches the
-# MutatingWebhookConfiguration named by that flag; -tls-auto-hosts must
-# list every DNS name the webhook Service is reachable by, or the
-# self-signed cert the injector generates won't validate for the API
-# server's callback). NOT run against a live vault-k8s:1.7.6 binary this
-# pass — confirm `vault-k8s agent-inject -h` still exposes these exact flag
-# names before applying (see k8s/README.md "Vault 2.0 — major version,
-# unverified" for why this build doesn't assume unchanged flags/behavior
-# across a version jump this large).
+# Flags below were verified against the real vault-k8s:1.7.6 binary
+# (`podman run --rm docker.io/hashicorp/vault-k8s:1.7.6 agent-inject -h`,
+# 2026-08-18) after the first live apply crash-looped on a flag mismatch.
+# Two things the prior "prior knowledge" pass got wrong, for real:
+#   - It's -vault-address, not -vault-addr. The pod's first CrashLoopBackOff
+#     was exactly this: "flag provided but not defined: -vault-addr".
+#   - There is no file-path flag for the Vault CA cert at all — only
+#     -vault-cacert-bytes, which takes inline PEM content, not a path.
+#     -vault-ca-cert=/vault/tls/ca.crt (the original guess) would have
+#     failed the same way. Below, the container command is wrapped in
+#     `sh -c` so the mounted ca.crt can be read into the flag value with
+#     $(cat ...) — the entrypoint is /bin/vault-k8s, invoked explicitly
+#     via `exec` so it stays PID 1.
+#   - -tls-auto and -tls-auto-hosts were the only two guesses that held up
+#     unchanged: -tls-auto self-patches the MutatingWebhookConfiguration
+#     named by that flag; -tls-auto-hosts must list every DNS name the
+#     webhook Service is reachable by, or the self-signed cert the
+#     injector generates won't validate for the API server's callback.
 apiVersion: v1
 kind: Service
 metadata:
@@ -44,15 +52,17 @@ spec:
       containers:
         - name: sidecar-injector
           image: hashicorp/vault-k8s:1.7.6
+          command: ["/bin/sh", "-c"]
           args:
-            - agent-inject
-            - -vault-addr=https://vault.pam-sim.svc.cluster.local:8200
-            - -vault-ca-cert=/vault/tls/ca.crt
-            - -vault-auth-path=auth/kubernetes
-            - -vault-image=hashicorp/vault:2.0.4
-            - -tls-auto=pam-sim-vault-agent-injector-cfg
-            - -tls-auto-hosts=pam-sim-vault-agent-injector-svc,pam-sim-vault-agent-injector-svc.pam-sim,pam-sim-vault-agent-injector-svc.pam-sim.svc
-            - -log-level=info
+            - >-
+              exec /bin/vault-k8s agent-inject
+              -vault-address=https://vault.pam-sim.svc.cluster.local:8200
+              -vault-cacert-bytes="$(cat /vault/tls/ca.crt)"
+              -vault-auth-path=auth/kubernetes
+              -vault-image=hashicorp/vault:2.0.4
+              -tls-auto=pam-sim-vault-agent-injector-cfg
+              -tls-auto-hosts=pam-sim-vault-agent-injector-svc,pam-sim-vault-agent-injector-svc.pam-sim,pam-sim-vault-agent-injector-svc.pam-sim.svc
+              -log-level=info
           env:
             - name: AGENT_INJECT_LISTEN
               value: ":8080"
