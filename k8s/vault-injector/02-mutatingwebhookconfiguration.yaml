@@ -1,18 +1,47 @@
-# caBundle is deliberately empty — the injector Deployment patches this
-# object with its self-generated CA at startup (see 00-serviceaccount-rbac.yaml
-# comment). If the injector pod is ever deleted and slow to restart, admission
-# for THIS webhook fails; failurePolicy: Ignore means pods without the
-# vault.hashicorp.com/agent-inject annotation are unaffected, and pods WITH
-# it just don't get a sidecar injected rather than being blocked from
-# scheduling entirely. That's the right default for a lab — revisit to
-# Fail if agent-injected secrets become load-bearing for something that
-# must never start without them.
+# caBundle is deliberately empty — as of Wave 2 item 1 step 2
+# (2026-08-22), it's no longer the injector self-patching this at
+# startup (that was -tls-auto, now removed — see
+# k8s/vault-injector/01-deployment.yaml). cert-manager's cainjector
+# component patches it now, driven by the
+# cert-manager.io/inject-ca-from annotation below, watching the
+# vault-agent-injector-cert Certificate (03-cert-manager-issuer.yaml)
+# and keeping this field in sync on every renewal automatically.
+#
+# Wave 2, item 1, step 1 (2026-08-22): failurePolicy flipped from Ignore
+# to Fail — this is the exact "revisit" this comment used to flag as a
+# hypothetical, now a confirmed real problem. Live audit found the
+# injector's self-rotating TLS cert (-tls-auto) intermittently drifts
+# out of sync with this object's own caBundle (2 of the last 3
+# rotate-password Jobs got zero injection, confirmed via missing
+# vault-agent-init containers, timestamp-correlated exactly against
+# "TLS handshake error ... bad certificate" in the injector's own
+# logs) — and because failurePolicy was Ignore, every one of those
+# failures was silent: kubectl reported the Job Complete, and only the
+# pod's own application log and a Prometheus failure counter showed
+# anything was wrong. For a PAM tool whose entire job is credential
+# rotation, a silently-skipped rotation is worse than a blocked one.
+#
+# This does NOT fix the underlying cert-sync drift — that's separate,
+# durable work (cert-manager, evaluated next). This only changes what
+# happens when the drift is happening: pod creation in this namespace
+# now blocks loudly instead of degrading silently. Real tradeoff,
+# accepted deliberately: because the injector no-ops for pods without
+# the inject annotation only *after* a successful webhook round-trip
+# (this file's own note below on why objectSelector can't do that
+# filtering), a drift window now blocks ALL pod creation in `pam-sim` —
+# Grafana/Prometheus/Pushgateway restarts included, not just
+# rotate-password — not just secret-injection specifically. Bounded to
+# this one namespace only (namespaceSelector below, confirmed live via
+# `kubectl get namespaces -l vault-injection=enabled` — pam-sim is the
+# only match on this cluster), not cluster-wide.
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
   name: pam-sim-vault-agent-injector-cfg
   labels:
     app: vault-agent-injector
+  annotations:
+    cert-manager.io/inject-ca-from: pam-sim/vault-agent-injector-cert
 webhooks:
   - name: vault.hashicorp.com
     clientConfig:
@@ -26,7 +55,7 @@ webhooks:
         apiGroups: [""]
         apiVersions: ["v1"]
         resources: ["pods"]
-    failurePolicy: Ignore
+    failurePolicy: Fail
     sideEffects: None
     admissionReviewVersions: ["v1"]
     namespaceSelector:
@@ -36,19 +65,42 @@ webhooks:
         # from touching keycloak/grc-p1/default on the same shared k3s
         # cluster.
         vault-injection: enabled
-    # No objectSelector: the per-pod opt-in
-    # (vault.hashicorp.com/agent-inject=true) is only ever set as an
-    # ANNOTATION by consumers (k8s/rotation-cronjob/cronjob.yaml included) —
-    # objectSelector can only match metadata.labels, never
-    # metadata.annotations (Kubernetes API semantics, not vault-k8s-
-    # specific: https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/#matching-requests-objectselector).
-    # An objectSelector on this key was here before and could never match
-    # any pod, ever — confirmed live 2026-08-18: two test Jobs' pods carried
-    # the annotation correctly but zero labels, and the injector's logs
-    # showed no request at all, meaning the API server filtered every
-    # single admission request out locally before the webhook was ever
-    # called. The real vault-k8s injector already does this same opt-in
-    # check itself, at runtime, by reading the annotation inside its
-    # /mutate handler and no-op'ing if it's absent — that's the actual
-    # second gate; the official Helm chart's webhook doesn't add an
-    # objectSelector on it either, because it structurally can't.
+    # objectSelector below is NOT the per-pod inject opt-in
+    # (vault.hashicorp.com/agent-inject=true) — that's only ever set as
+    # an ANNOTATION by consumers (k8s/rotation-cronjob/cronjob.yaml
+    # included), and objectSelector can only match metadata.labels,
+    # never metadata.annotations (Kubernetes API semantics, not
+    # vault-k8s-specific: https://kubernetes.io/docs/reference/access-authn-authz/extensible-admission-controllers/#matching-requests-objectselector).
+    # An objectSelector on that key was here before and could never
+    # match any pod, ever — confirmed live 2026-08-18: two test Jobs'
+    # pods carried the annotation correctly but zero labels, and the
+    # injector's logs showed no request at all, meaning the API server
+    # filtered every single admission request out locally before the
+    # webhook was ever called. The real vault-k8s injector already does
+    # this same opt-in check itself, at runtime, by reading the
+    # annotation inside its /mutate handler and no-op'ing if it's
+    # absent — that's the actual second gate; the official Helm chart's
+    # webhook doesn't add an objectSelector on it either, because it
+    # structurally can't.
+    #
+    # Wave 2, item 1, step 2 (2026-08-22): the objectSelector below
+    # exists for a different, narrower reason — excluding the
+    # injector's OWN pod from this webhook entirely. Real incident,
+    # not a hypothetical: with failurePolicy: Fail, restarting the
+    # injector deadlocked on itself — its replacement pod lives in
+    # this same namespace, so creating it was gated by this same
+    # webhook, which can't answer correctly until that replacement pod
+    # exists and has a valid cert. `NotIn` on the injector's own
+    # `app` label breaks the circularity structurally: the injector's
+    # pod (any past, present, or future one) is exempt from this
+    # webhook's rules, so its own creation never depends on the
+    # webhook responding at all. See WAVE2_BUILD_LOG.md for the live
+    # re-test proving this, and the confirmation that no other pam-sim
+    # workload shares this label (so the exclusion doesn't accidentally
+    # widen beyond the one pod it's meant for).
+    objectSelector:
+      matchExpressions:
+        - key: app
+          operator: NotIn
+          values:
+            - vault-agent-injector

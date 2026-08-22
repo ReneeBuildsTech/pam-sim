@@ -1,0 +1,92 @@
+# pam-sim Wave 2, item 1 step 2: replaces the injector's self-managed
+# `-tls-auto` cert (a confirmed, known-upstream reliability gap —
+# hashicorp/vault-helm#787, same ~24h-then-fails symptom this cluster
+# hit live) with a cert-manager-issued one.
+#
+# Standard four-resource chain for securing a third-party webhook,
+# confirmed against HashiCorp's own documented pattern for this exact
+# integration (Vault Agent Injector + cert-manager) before building:
+# bootstrap self-signed Issuer -> CA Certificate/Secret -> a second
+# Issuer that signs FROM that CA -> the injector's actual leaf
+# Certificate. Two Issuers, not one, because a bare self-signed Issuer
+# can only ever sign one certificate (itself) — chaining through a CA
+# Certificate is what lets that root sign additional (here, one) leaf
+# certs.
+#
+# Namespaced Issuers (not ClusterIssuer), confirmed decision: no
+# cluster-wide need has been demonstrated, matches this Wave's scoping
+# discipline everywhere else (RBAC, NetworkPolicy).
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: pam-sim-selfsigned-issuer
+  namespace: pam-sim
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: pam-sim-ca
+  namespace: pam-sim
+spec:
+  isCA: true
+  commonName: pam-sim-ca
+  secretName: pam-sim-ca-secret
+  duration: 43800h # 5 years — matches this project's own existing CA
+  # convention (k8s/vault/generate-certs.sh's ca.key, -days 1825). This
+  # is a root CA whose only job is signing the one leaf cert below; a
+  # long-lived root with a short-lived, auto-renewed leaf is the normal
+  # shape for this pattern (the root's exposure doesn't shrink by
+  # rotating it often — it never leaves this cluster — and rotating it
+  # would require re-trusting a new CA everywhere it's referenced).
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: pam-sim-selfsigned-issuer
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: pam-sim-ca-issuer
+  namespace: pam-sim
+spec:
+  ca:
+    secretName: pam-sim-ca-secret
+---
+# The injector's actual webhook-serving cert. dnsNames match exactly
+# what the old -tls-auto-hosts flag listed (k8s/vault-injector/01-deployment.yaml,
+# prior version) — same real Service DNS names, confirmed unchanged.
+#
+# duration/renewBefore explicit rather than left to cert-manager's
+# implicit 2/3-of-duration default — worth spelling out here
+# specifically, given the entire reason this file exists is a *silent*
+# renewal-timing failure. 2160h (90 days) is cert-manager's own
+# well-reasoned default for an internal-only cert with no compliance
+# driver for anything shorter. renewBefore 720h (30 days) matches what
+# the implicit default would compute anyway (2/3 of 90d = renew at
+# day 60, i.e. 30 days of margin) — written explicitly so the intent
+# is visible in this file, not implicit in cert-manager's own math.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: vault-agent-injector-cert
+  namespace: pam-sim
+spec:
+  secretName: vault-agent-injector-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+    - pam-sim-vault-agent-injector-svc
+    - pam-sim-vault-agent-injector-svc.pam-sim
+    - pam-sim-vault-agent-injector-svc.pam-sim.svc
+  issuerRef:
+    name: pam-sim-ca-issuer
+    kind: Issuer
+    group: cert-manager.io
