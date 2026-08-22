@@ -1,12 +1,22 @@
 # Wave 1: K8s + Vault (Agent Injector) + Prometheus + Grafana
 
-Mostly a build pass — most of this has not been applied to the live
-cluster or to AWS. The exception, applied 2026-08-18: `k8s/00-namespace.yaml`
-(the `vault-injection: enabled` label was missing from the live namespace)
-and `k8s/vault-injector/` (the Agent Injector itself — see "Known gaps"
-item 2 below for the real flag-mismatch bug that surfaced doing so and
-how it was fixed). Everything else below is still unapplied. This
-documents what was built, why, and what's left before the walkthrough.
+**Corrected 2026-08-22** — this opening previously said "mostly a build
+pass... most of this has not been applied to the live cluster," which
+was already inaccurate by the time Wave 2 started and is now doubly so.
+Real current state: the full Wave 1 stack is live — Vault (`vault-0`,
+raft storage, AWS KMS auto-unseal) has been running unsealed for days,
+the Agent Injector, Prometheus, Grafana, and Pushgateway are all up, and
+the `rotate-password` CronJob has real completed rotation history. Wave
+2 (see `WAVE2_BUILD_LOG.md` at the repo root) has since replaced the
+injector's self-signed `-tls-auto` cert with a cert-manager-issued one,
+hardened RBAC (per-workload `automountServiceAccountToken`, a
+right-sized `vault-agent-injector` ClusterRole), and added full
+NetworkPolicy coverage (default-deny, scoped per workload) across every
+pam-sim workload. The detailed build-log content below documents what
+was originally built and why, and is left as-is where still accurate —
+treat any remaining "not yet applied" language further down as a Wave 1
+snapshot, not current state; `WAVE2_BUILD_LOG.md` is the source of truth
+for what's changed since.
 
 ## Layout
 
@@ -448,13 +458,34 @@ rotation-success/failure panel is this build's own instrumentation
      the image.
 
    A full rotation Job now completes end-to-end: `[OK] Password rotated
-   for svc-deploy`. Also hit and worked around, not a code bug: the
-   `pam-sim-rotate-password:latest` image vanished from this node's
-   containerd store between test runs (likely image GC on an unpinned,
-   unused image) — `podman build` + `podman save` + `k3s ctr images
-   import` re-seeded it. Building this into a real image-loading step
-   (or a registry) is worth doing before this is relied on again, rather
-   than re-importing by hand each time.
+   for svc-deploy`. Also hit and worked around at the time, not a code
+   bug: the `pam-sim-rotate-password:latest` image vanished from this
+   node's containerd store between test runs — `podman build` +
+   `podman save` + `k3s ctr images import` re-seeded it.
+
+   **Wave 2 item 4 (2026-08-22), investigated properly rather than
+   assumed fixed by a tag pin**: confirmed live that this node's kubelet
+   image GC thresholds are the defaults (85% high / 80% low), and disk
+   usage at investigation time was 65% — well under either threshold, so
+   standard disk-pressure-triggered image GC structurally cannot fire
+   under these conditions. Also tested directly: deleted every Job/pod
+   referencing the image (removing all in-cluster references) and
+   confirmed it was still present in containerd's store after a real
+   2-minute wait — ruling out simple unreferenced-image reclaim as an
+   immediate trigger. This means the original vanishing's exact cause is
+   still not fully explained (disk usage may have been different then,
+   or something else was involved) — worth stating honestly rather than
+   retroactively assigning it to a cause that couldn't be reproduced.
+   What changed here: the image is now pinned to `:v1` (not `:latest`)
+   — this doesn't change GC eligibility by itself (that's based on image
+   ID and last-used time, not the tag string) but does prevent a
+   different real risk (a stale local image silently persisting under
+   `:latest` + `IfNotPresent` after a rebuild without a tag bump). No
+   CI/CD path exists in this repo (confirmed — no Jenkinsfile anywhere
+   in pam-sim) or is warranted at this scope, so this stays a manual,
+   now-documented rebuild step (`k8s/rotation-cronjob/cronjob.yaml`'s own
+   comment has the exact 3-command re-seed sequence) rather than a
+   registry or pipeline.
 4. Decide whether to actually run `aws/kms-vault-unseal/create-kms-key.sh`
    before or during the walkthrough, and who owns the narrower
    KMS-only IAM policy it recommends over reusing the Bedrock/SNS

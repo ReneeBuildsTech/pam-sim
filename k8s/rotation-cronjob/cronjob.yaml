@@ -22,9 +22,17 @@ metadata:
   name: rotate-password
   namespace: pam-sim
 spec:
-  # Adjust to whatever cadence the scope session lands on — the original
-  # host-based script had no fixed schedule (it was invoked manually).
-  # Daily is a placeholder, not a decision.
+  # Wave 2 item 3 (2026-08-22): confirmed as a deliberate decision, not a
+  # leftover placeholder — this comment previously said "daily is a
+  # placeholder, not a decision," which is no longer accurate.
+  # Daily, at 03:00 (low-traffic window on this lab cluster — no other
+  # scheduled work contends with it), is a reasonable balance for a
+  # single service credential (svc-deploy): frequent enough to bound the
+  # blast radius if the credential leaks, infrequent enough that a
+  # rotation failure (silent or loud — see item 1's whole finding) has a
+  # realistic daily window to be caught and fixed before it matters. No
+  # compliance driver in this lab demands a shorter interval. Revisit if
+  # `svc-deploy`'s actual usage pattern changes.
   schedule: "0 3 * * *"
   concurrencyPolicy: Forbid
   jobTemplate:
@@ -67,15 +75,35 @@ spec:
           restartPolicy: Never
           containers:
             - name: rotate-password
-              # Build from repo root: docker build -f
-              # k8s/rotation-cronjob/Dockerfile -t pam-sim-rotate-password:latest .
+              # Wave 2 item 4 (2026-08-22): pinned to :v1, not :latest.
+              # Rebuild + re-seed process, from repo root:
+              #   podman build -f k8s/rotation-cronjob/Dockerfile \
+              #     -t pam-sim-rotate-password:v1 .
+              #   podman save localhost/pam-sim-rotate-password:v1 -o /tmp/rotate-password-v1.tar
+              #   sudo k3s ctr images import /tmp/rotate-password-v1.tar
               # (the Dockerfile COPYs scripts/rotate_password.py from
               # outside its own directory, so the build context matters).
               # localhost/ prefix required: Podman tags local builds as
               # localhost/<name>, and without it kubelet can't find the
               # image even though it exists locally (same gotcha already
               # root-caused on grc-access-ai).
-              image: localhost/pam-sim-rotate-password:latest
+              #
+              # No CI/CD path exists for this repo (confirmed live — no
+              # Jenkinsfile anywhere in pam-sim, unlike keycloak-iam-lab/
+              # grc-access-ai) and none is needed at this project's current
+              # scope; this stays a manual, documented rebuild step rather
+              # than porting in a pipeline. Pinning the tag doesn't by
+              # itself change containerd/kubelet image GC eligibility
+              # (that's based on image ID and last-used time, not the tag
+              # string) — see WAVE2_BUILD_LOG.md Wave 2 item 4 for the real
+              # GC-threshold investigation this pin was tested against, not
+              # assumed to fix on its own. What the pin actually buys:
+              # rebuilding under :latest with IfNotPresent could silently
+              # keep running a stale local image after a code change
+              # (kubelet never re-pulls an already-present tag); :v1 makes
+              # a rebuild require a deliberate tag bump, so a stale image
+              # can't silently persist.
+              image: localhost/pam-sim-rotate-password:v1
               imagePullPolicy: IfNotPresent
               env:
                 - name: VAULT_ADDR

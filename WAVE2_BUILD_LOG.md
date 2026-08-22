@@ -662,8 +662,76 @@ needs the exact functional test to catch what static review missed.
 Neither was silently patched — both are visible in this log with the
 real error, the real root cause, and the real fix.
 
+## 5. CronJob schedule — documented, no change (2026-08-22)
+
+Wave 2 item 3. `k8s/rotation-cronjob/cronjob.yaml`'s `0 3 * * *` stays
+exactly as-is. The change is that its comment no longer calls it a
+placeholder — it now states the real rationale (daily rotation for a
+single service credential is a reasonable security/operational balance
+for this lab; 03:00 is a low-traffic window; no compliance driver
+demands anything shorter). Mirrored in `wave2-scope-session.md`'s own
+item 3 note, which previously called it a placeholder too.
+
+## 6. Rotation image registry gap (2026-08-22)
+
+Wave 2 item 4. Confirmed live: `find /home/user/pam-sim -iname
+"Jenkinsfile*"` returns nothing — no CI/CD path exists in this repo, and
+none is warranted at its current scope. Stays a manual
+`podman build`/`podman save`/`k3s ctr images import` step.
+
+**Real work done:**
+- Rebuilt and tagged `pam-sim-rotate-password:v1` (not `:latest`),
+  imported into containerd, updated
+  `k8s/rotation-cronjob/cronjob.yaml`'s image reference. The exact
+  3-command re-seed sequence is now documented directly in that file's
+  own comment, not just in this log.
+- Manually triggered a real Job (`kubectl create job --from=cronjob/
+  rotate-password`) to confirm the pinned tag actually works end-to-end:
+  `spec.containers[0].image` confirmed as `localhost/pam-sim-rotate-
+  password:v1`, log output `[OK] Password rotated for svc-deploy`.
+
+**GC-survival investigation — tested, not assumed, per your explicit
+instruction not to treat the tag pin alone as a fix:**
+
+```
+$ df -h /
+/dev/mapper/rhel-root   59G   39G   21G  65% /
+$ kubectl get --raw /api/v1/nodes/rhel10-iam.local/proxy/configz | grep imageGC
+imageGCHighThresholdPercent: 85
+imageGCLowThresholdPercent: 80
+```
+
+Disk usage (65%) is well under both thresholds — standard
+disk-pressure-triggered kubelet image GC structurally cannot fire under
+current conditions, independent of whether the image is tagged `:latest`
+or `:v1` (GC eligibility is keyed on image ID/last-used time, not the
+tag string — pinning alone doesn't change this).
+
+Also tested the specific failure mode directly: deleted every Job/pod in
+the namespace referencing this image (all history, plus the manual test
+Job), confirmed zero references remained
+(`kubectl get jobs,pods | grep rotate-password` → empty), then waited a
+real 2 minutes and re-checked:
+
+```
+$ sudo k3s ctr images ls | grep rotate-password
+localhost/pam-sim-rotate-password:latest ... sha256:02ef517a...
+localhost/pam-sim-rotate-password:v1     ... sha256:02ef517a...
+```
+
+Both tags, same digest, still present after being fully unreferenced for
+2 real minutes — rules out simple reference-count-triggered reclaim as
+an immediate cause.
+
+**Honest conclusion**: the original Wave 1 "vanished between test runs"
+event's exact trigger could not be reproduced or confirmed under today's
+conditions (disk usage may have been different at the time, or something
+else was involved) — stated plainly rather than retroactively assigning
+it to a cause I couldn't actually reproduce. What this item delivers is
+real: confirmed disk headroom against the actual GC thresholds, and a
+fast, deterministic, now-documented re-seed path if it ever recurs — not
+a claim that the image is now permanently immune to GC.
+
 ## What's next
 
-Item 2 is done. Next Wave 2 priorities per `wave2-scope-session.md`: the
-CronJob schedule decision (item 3), the rotation image registry gap
-(item 4), and the README correction (item 5) — none started this pass.
+Items 2, 3, and 4 are done. Item 5 (README correction) next.
