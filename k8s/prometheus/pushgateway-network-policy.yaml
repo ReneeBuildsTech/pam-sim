@@ -1,0 +1,34 @@
+# Wave 2 item 2 (2026-08-22): default-deny scoped to this one pod (app:
+# pushgateway). No egress rule at all — confirmed live it has no
+# args/command override (pure default image behavior) and, by design,
+# a Pushgateway never initiates outbound connections; it only receives
+# pushes and serves scrapes. It doesn't need DNS either, since it never
+# resolves a hostname.
+#
+# Ingress: rotate_password.py's own push_to_gateway() call
+# (scripts/rotate_password.py, PUSHGATEWAY_URL) and Prometheus's scrape
+# job "pushgateway" (k8s/prometheus/configmap.yaml), both confirmed live.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pushgateway-netpol
+  namespace: pam-sim
+spec:
+  podSelector:
+    matchLabels:
+      app: pushgateway
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: rotate-password
+        - podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - port: 9091
+          protocol: TCP
+  egress: []

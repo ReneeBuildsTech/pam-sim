@@ -1,0 +1,64 @@
+# Wave 2 item 2 (2026-08-22): default-deny scoped to this one pod (app:
+# vault-agent-injector).
+#
+# Ingress source live-confirmed via a real packet capture on cni0 while
+# triggering an actual admission webhook call (a throwaway annotated pod,
+# mirroring rotate-password's real pod template): the /mutate POST arrived
+# from 10.42.0.1, timestamp-correlated to the millisecond with the
+# injector's own "Request received: Method=POST URL=/mutate" log line.
+# `ip route` confirms 10.42.0.1 is the cni0 bridge's kernel-scope-link
+# source — the address any host-root-netns process (k3s's embedded API
+# server AND kubelet, indistinguishable from each other on this
+# single-node cluster) uses when it initiates a connection into a pod.
+# That's fine here: this rule also has to allow kubelet's own liveness/
+# readiness probes, which is desirable anyway.
+#
+# Egress: NOT to Vault — confirmed via `ss -tn` inside the injector pod
+# that it never opens a connection to vault:8200; it only renders Vault's
+# address into the sidecar spec it injects into OTHER pods. The one real
+# outbound connection observed was to the kubernetes.default.svc ClusterIP
+# (10.43.0.1:443) for the injector process's own client-go discovery calls
+# (see k8s/vault-injector/00-serviceaccount-rbac.yaml for why this doesn't
+# need a ClusterRole). Per grc-access-ai's already-documented finding, this
+# cluster's kube-router NetworkPolicy controller enforces egress AFTER
+# Service DNAT, so the rule below targets the real backend
+# (`kubectl get endpoints kubernetes -n default`, DENYLIST_ENTRY_24:6443),
+# reconfirmed live for pam-sim rather than borrowed blind from that repo.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vault-agent-injector-netpol
+  namespace: pam-sim
+spec:
+  podSelector:
+    matchLabels:
+      app: vault-agent-injector
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.42.0.1/32
+      ports:
+        - port: 8080
+          protocol: TCP
+  egress:
+    - to:
+        - ipBlock:
+            cidr: DENYLIST_ENTRY_24/32
+      ports:
+        - port: 6443
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

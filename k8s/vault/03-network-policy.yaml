@@ -1,0 +1,86 @@
+# Wave 2 item 2 (2026-08-22): default-deny scoped to this one pod (app:
+# vault), not a namespace-wide policy — matches the scoping discipline
+# used everywhere else this Wave (RBAC, the injector's objectSelector).
+#
+# Ingress sources confirmed live, not assumed:
+#   - rotate-password's injected vault-agent-init sidecar (K8s auth login +
+#     KV read) — same pod netns as the rotate-password container, so the
+#     podSelector below is rotate-password's own label.
+#   - Prometheus's /v1/sys/metrics scrape (k8s/prometheus/configmap.yaml,
+#     job "vault-server", static_configs target vault.pam-sim.svc.cluster.local:8200).
+# vault-internal:8201 (raft) is deliberately NOT opened — single replica,
+# no peer traffic exists today; add an ingress rule from app: vault itself
+# if this StatefulSet is ever scaled beyond one replica.
+#
+# Egress: AWS KMS for seal "awskms" auto-unseal (01-configmap.yaml).
+# Regional KMS endpoints aren't practical to pin to a static CIDR, so this
+# is broad on destination but scoped to port 443, with this cluster's own
+# pod/service CIDRs excluded — same pattern already used in
+# grc-access-ai's k8s/ingress/network-policy.yaml for Bedrock/SNS egress,
+# for the same reason (can't enumerate AWS's real IP ranges usefully).
+#
+# Wave 2 item 2 real correction (2026-08-22): the K8s API server egress
+# rule below was MISSING from the first version of this policy and broke
+# real logins on first live test — Vault's kubernetes auth method
+# validates every login via a TokenReview call to the K8s API (using the
+# `vault` SA's system:auth-delegator binding), and without egress to it,
+# Vault's auth backend fails fast with a generic "permission denied" (not
+# a distinguishable network error) rather than a timeout, which is why
+# this wasn't obvious from the client side alone. Confirmed root cause via
+# `kubectl exec vault-0 -- wget https://DENYLIST_ENTRY_24:6443/healthz` ->
+# "Connection refused" before this rule existed. Same real post-DNAT
+# backend as the injector's own rule (04-network-policy.yaml) and
+# grc-access-ai's already-documented finding — kube-router enforces
+# egress after Service DNAT, so this targets DENYLIST_ENTRY_24:6443 directly,
+# not the 10.43.0.1 ClusterIP.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vault-netpol
+  namespace: pam-sim
+spec:
+  podSelector:
+    matchLabels:
+      app: vault
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: rotate-password
+        - podSelector:
+            matchLabels:
+              app: prometheus
+      ports:
+        - port: 8200
+          protocol: TCP
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.42.0.0/16
+              - 10.43.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: DENYLIST_ENTRY_24/32
+      ports:
+        - port: 6443
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

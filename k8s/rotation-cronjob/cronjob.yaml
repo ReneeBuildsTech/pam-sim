@@ -32,6 +32,15 @@ spec:
       backoffLimit: 2
       template:
         metadata:
+          # Wave 2 item 2 (2026-08-22): stable label, not just the per-run
+          # job-name/controller-uid labels the CronJob controller stamps
+          # automatically. Those change every run (job-name suffix is a
+          # timestamp), so a NetworkPolicy podSelector can't target this
+          # workload across runs without it — confirmed live via `kubectl
+          # get pods --show-labels`, three completed runs, three different
+          # job-name values, no shared label until this one.
+          labels:
+            app: rotate-password
           annotations:
             vault.hashicorp.com/agent-inject: "true"
             vault.hashicorp.com/role: "pam-rotation-k8s"

@@ -418,9 +418,252 @@ simulated ones. This closes out Wave 2 item 1 in full — the interim
 loud-failure fix (§1), the incident recovery (§2), and now the durable
 fix (§3).
 
+## 4. RBAC + NetworkPolicy hardening (2026-08-22)
+
+Wave 2 item 2. Investigate-and-report-first per explicit instruction,
+given the real interaction risk with item 1's fix. Everything below is
+live-confirmed — packet captures, `kubectl exec` probes, real functional
+tests — not assumed from docs or prior-phase logs.
+
+### 4.1 RBAC audit
+
+**grafana / prometheus / pushgateway**: confirmed live, no K8s API usage.
+Grafana's datasources Secret has one datasource (Prometheus), no
+Kubernetes datasource. Prometheus's ConfigMap has two `static_configs`
+jobs (`vault-server`, `pushgateway`), zero `kubernetes_sd_configs`.
+Pushgateway has no args/command override — pure default passive receiver.
+All three ran on the `default` SA with automount unset (defaults to
+true) — a real gap, left for a later pass since it wasn't part of this
+item's explicit scope, but worth calling out for item 5 (README) or a
+follow-up.
+
+**vault SA → `system:auth-delegator` ClusterRoleBinding**: confirmed
+unchanged and correct (Vault's kubernetes auth method needs it for
+TokenReview).
+
+**rotate-password SA**: confirmed via `kubectl auth can-i --list --as=...`
+to have zero custom grants beyond default self-review permissions.
+Correct — it authenticates to Vault through Vault's own K8s auth method,
+never calls the K8s API itself.
+
+**vault-agent-injector ClusterRole — real finding, then a real
+correction.** The original ClusterRole granted `get, list, watch, patch`
+on `mutatingwebhookconfigurations`, dating from before item 1 step 2
+(when the injector self-patched caBundle via `-tls-auto`). First pass:
+confirmed via `vault-k8s agent-inject -h` that the auto-patch behavior is
+tied specifically to `-tls-auto`, which is no longer passed
+(`01-deployment.yaml`), and a quiet log window showed no webhook-related
+activity — concluded (95% confidence, flagged as such in the report) that
+the whole ClusterRole was vestigial and proposed dropping it entirely.
+
+Approved and applied. **The functional test disproved the `get/list/watch`
+part of that conclusion**: with the ClusterRole fully removed, live
+retesting immediately surfaced a real, unrelated-looking error in the
+injector's own logs:
+
+```
+E0822 11:21:53.048446 1 reflector.go:227] "Failed to watch" err="mutatingwebhookconfigurations.admissionregistration.k8s.io is forbidden: User \"system:serviceaccount:pam-sim:vault-agent-injector\" cannot watch resource \"mutatingwebhookconfigurations\" in API group \"admissionregistration.k8s.io\" at the cluster scope"
+E0822 11:21:54.176936 1 reflector.go:227] "Failed to watch" err="failed to list *v1.MutatingWebhookConfiguration: ... is forbidden ... cannot list resource ..."
+```
+
+The injector runs a client-go reflector/informer against this resource
+unconditionally — independent of `-tls-auto` — something the `-h` flag
+docs alone couldn't reveal and the quiet-log-window observation happened
+to mask (no prior error existed to log, since the ClusterRole was still
+present at the time). Real correction, not silently fixed: restored
+`get, list, watch`; kept `patch` removed (no patch-specific error
+appeared in any test, consistent with it being tied only to the
+now-removed `-tls-auto` path). Confirmed clean after restoring: repeat
+injection test shows zero reflector errors and a normal
+`Request received: Method=POST URL=/mutate` line only. Manifest:
+`k8s/vault-injector/00-serviceaccount-rbac.yaml`.
+
+**cert-manager's own RBAC**: 29 ClusterRole/ClusterRoleBinding/Role/
+RoleBinding objects exist (controller, webhook, cainjector). Noted, not
+touched.
+
+### 4.2 Live-confirmed traffic paths
+
+- **vault-0**: ingress from rotate-password's injected agent + Prometheus
+  on :8200. Egress to AWS KMS (443, broad CIDR — can't pin AWS regional
+  endpoints, same pattern as grc-access-ai's Bedrock/SNS rule) + the K8s
+  API server for TokenReview (see 4.3 below — this was missing in the
+  first version and broke real logins) + DNS.
+- **vault-agent-injector**: ingress on :8080 from `10.42.0.1` (see 4.4).
+  Egress: NOT to Vault — confirmed via `ss -tn` inside the pod, only two
+  established connections existed (the inbound webhook call, and an
+  outbound one to `10.43.0.1:443`, the `kubernetes.default.svc`
+  ClusterIP). The injector only renders Vault's address into sidecars it
+  injects elsewhere. Real egress rule targets the post-DNAT backend
+  (`DENYLIST_ENTRY_24:6443`, reconfirmed live via
+  `kubectl get endpoints kubernetes -n default`, same finding
+  grc-access-ai already made for its own workload) + DNS.
+- **prometheus**: ingress from grafana on :9090. Egress to vault:8200 +
+  pushgateway:9091 (both confirmed via its own live ConfigMap) + DNS.
+- **grafana**: no ingress rule — confirmed via `kubectl get ingress -n
+  pam-sim` (nothing) that access is port-forward only. Egress to
+  prometheus:9090 + DNS.
+- **pushgateway**: ingress from rotate-password's push
+  (`scripts/rotate_password.py:97`, `push_to_gateway`) + Prometheus
+  scrape. No egress at all — confirmed no args/command override, and a
+  Pushgateway never initiates outbound connections by design.
+- **rotate-password**: no ingress. Egress to vault:8200 (via its injected
+  sidecar, same pod netns) + pushgateway:9091 + DNS.
+
+### 4.3 Real correction #2: vault-netpol was missing K8s API egress
+
+First version of `vault`'s NetworkPolicy only had AWS KMS + DNS egress.
+Live end-to-end injection testing (§4.5 below) surfaced a second,
+independent real bug: throwaway test pod's `vault-agent-init` got
+`Code: 403. Errors: * permission denied` on `/v1/auth/kubernetes/login`,
+even though the request clearly reached Vault (confirmed in Vault's own
+audit log — real request/response pairs, `remote_address` matching the
+test pod's IP, both completing in ~1-2ms, too fast to be a stalled
+network call).
+
+Root-caused, not guessed: Vault's kubernetes auth method validates every
+login via a TokenReview call OUT to the K8s API (using the `vault` SA's
+`system:auth-delegator` binding) — and `vault-netpol` had no egress rule
+allowing that. Confirmed directly:
+
+```
+$ kubectl -n pam-sim exec vault-0 -- wget -qO- https://DENYLIST_ENTRY_24:6443/healthz
+wget: can't connect to remote host (DENYLIST_ENTRY_24): Connection refused
+```
+
+Added the same real post-DNAT K8s API egress rule the injector already
+needed (`DENYLIST_ENTRY_24:6443`). Reconfirmed after the fix:
+
+```
+$ kubectl -n pam-sim exec vault-0 -- wget -qO- https://DENYLIST_ENTRY_24:6443/healthz
+wget: server returned error: HTTP/1.1 401 Unauthorized
+```
+
+401 (a real HTTP response from the API server, no bearer token sent in
+this raw probe) instead of "Connection refused" confirms the network path
+is open; the login flow itself was reconfirmed working end-to-end
+immediately after (§4.5). Manifest: `k8s/vault/03-network-policy.yaml`.
+
+### 4.4 Live-confirmed API server source IP
+
+Ran a real packet capture on `cni0` while triggering an actual admission
+webhook call (a throwaway pod mirroring rotate-password's real pod
+template):
+
+```
+07:12:24.125186 IP 10.42.0.1.36830 > 10.42.0.91.webcache: Flags [P.], ... length 1551: HTTP
+```
+
+(`10.42.0.91` = the injector pod's real IP at the time), correlated against
+the injector's own log line for the same request:
+
+```
+2026-08-22T11:12:24.126Z [INFO] handler: Request received: Method=POST URL=/mutate?timeout=10s
+```
+
+Timestamp-correlated to the millisecond. `ip route` confirms `10.42.0.1`
+is the `cni0` bridge's kernel-scope-link source for the whole pod subnet
+— the address any host-root-netns process (k3s's embedded API server AND
+kubelet, indistinguishable from each other on this single-node cluster)
+uses when initiating a connection into a pod. The throwaway pod's
+`vault-agent-init` init container was genuinely present afterward,
+confirming this was a real successful `/mutate` round-trip, not a health
+probe. Test pod cleaned up after capture.
+
+### 4.5 Applied manifests
+
+- `k8s/vault/03-network-policy.yaml` (new)
+- `k8s/vault-injector/04-network-policy.yaml` (new)
+- `k8s/prometheus/network-policy.yaml` (new)
+- `k8s/prometheus/pushgateway-network-policy.yaml` (new)
+- `k8s/grafana/network-policy.yaml` (new)
+- `k8s/rotation-cronjob/network-policy.yaml` (new)
+- `k8s/vault-injector/00-serviceaccount-rbac.yaml` (ClusterRole tightened
+  to `get/list/watch`, `patch` dropped)
+- `k8s/rotation-cronjob/cronjob.yaml` (added stable `app: rotate-password`
+  label to the pod template — CronJob-spawned pods otherwise only carry
+  per-run `job-name`/`controller-uid` labels, confirmed live via
+  `kubectl get pods --show-labels` across three real completed runs, none
+  sharing a label a `podSelector` could target)
+
+### 4.6 Required tests — all four run, all four pass
+
+**Test 1 — real injection end-to-end**, corrected RBAC + all 6
+NetworkPolicies live. First attempt (before the two corrections in §4.3/
+RBAC restore) genuinely failed both ways, which is exactly what surfaced
+those two real bugs rather than a clean pass. After both fixes:
+
+```
+$ kubectl -n pam-sim logs webhook-source-test -c vault-agent-init --tail=5
+2026-08-22T11:24:07.546Z [INFO] agent.auth.handler: authentication successful, sending token to sinks
+2026-08-22T11:24:07.547Z [INFO] agent.sink.file: token written: path=/vault/secrets/token
+$ kubectl -n pam-sim exec webhook-source-test -c probe -- ls -la /vault/secrets/
+-rw-r-----    1 100      1000            95 Aug 22 11:24 token
+```
+
+Real token written, correct size and ownership. Injector log showed only
+the normal `/mutate` request line, no reflector errors.
+
+**Test 2 — negative test**, unrelated pod (`app=negative-test`, no
+matching label on any of the 6 policies):
+
+```
+$ kubectl -n pam-sim exec negative-test -- wget https://vault.pam-sim.svc.cluster.local:8200/...
+wget: can't connect to remote host (10.43.222.150): Connection refused
+$ kubectl -n pam-sim exec negative-test -- wget https://pam-sim-vault-agent-injector-svc.pam-sim.svc.cluster.local:443/...
+wget: can't connect to remote host (10.43.146.104): Connection refused
+```
+
+Both blocked, as designed.
+
+**Test 3 — cainjector reconciliation**, reusing item 1's exact technique,
+now with all 6 NetworkPolicies live:
+
+```
+$ kubectl -n cert-manager scale deploy cert-manager-cainjector --replicas=0
+$ kubectl -n pam-sim patch mutatingwebhookconfiguration ... caBundle -> "Y29ycnVwdA=="
+$ kubectl apply -f webhook-source-test-pod.yaml
+Error from server (InternalError): ... failed calling webhook "vault.hashicorp.com": ...
+unable to parse bytes as PEM block
+$ kubectl -n cert-manager scale deploy cert-manager-cainjector --replicas=1
+t+1s: caBundle length=12
+t+2s: caBundle length=12
+t+3s: caBundle length=740   # SELF-HEALED
+```
+
+Same ~2-3s self-heal window as item 1's original finding. No interference
+from the new NetworkPolicies — expected, since cainjector isn't selected
+by any of the 6 policies and only talks to the K8s API, never directly to
+the injector pod, but confirmed rather than assumed. Real injection
+re-confirmed working immediately after.
+
+**Test 4 — port-forward caveat**, the one item flagged in the design
+report as untested for this specific policy controller:
+
+```
+$ kubectl -n pam-sim port-forward svc/grafana 30300:3000 &
+Forwarding from 127.0.0.1:30300 -> 3000
+$ curl -s -o /dev/null -w "HTTP status: %{http_code}\n" http://localhost:30300/api/health
+HTTP status: 200
+```
+
+Confirmed: `kubectl port-forward` reaches Grafana normally even though
+`grafana-netpol` has an empty `ingress: []` list — this cluster's
+kube-router NetworkPolicy controller does not enforce policy on
+port-forward traffic (it goes kubelet → pod directly, bypassing the
+Service/pod-to-pod path NetworkPolicy governs). Confirms the caveat noted
+in the design report was correct, now tested rather than assumed.
+
+### 4.7 Two real corrections, both caught by testing rather than assumed clean
+
+Both are documented in the open above (§4.1 and §4.3), matching this
+Wave's standing discipline: a plan that looks complete on paper still
+needs the exact functional test to catch what static review missed.
+Neither was silently patched — both are visible in this log with the
+real error, the real root cause, and the real fix.
+
 ## What's next
 
-Item 1 is done. Next Wave 2 priorities per `wave2-scope-session.md`:
-RBAC + NetworkPolicy hardening (item 2), the CronJob schedule decision
-(item 3), and the rotation image registry gap (item 4) — none started
-this pass.
+Item 2 is done. Next Wave 2 priorities per `wave2-scope-session.md`: the
+CronJob schedule decision (item 3), the rotation image registry gap
+(item 4), and the README correction (item 5) — none started this pass.
