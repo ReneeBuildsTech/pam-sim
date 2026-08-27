@@ -16,3 +16,11 @@ vault-config/certs/*.srl
 backups/
 *.bak
 logs/terminal_command_history.txt
+
+# K8s Wave 1 — same never-commit-key-material posture as vault-config/certs/
+k8s/secrets.env
+k8s/vault/certs/
+aws/kms-vault-unseal/*.tfstate
+aws/kms-vault-unseal/*.tfstate.backup
+aws/kms-vault-unseal/.terraform/
+scripts/.redact_local.sh

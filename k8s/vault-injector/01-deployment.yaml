@@ -1,0 +1,122 @@
+# Flags below were verified against the real vault-k8s:1.7.6 binary
+# (`podman run --rm docker.io/hashicorp/vault-k8s:1.7.6 agent-inject -h`,
+# 2026-08-18) after the first live apply crash-looped on a flag mismatch.
+# Two things the prior "prior knowledge" pass got wrong, for real:
+#   - It's -vault-address, not -vault-addr. The pod's first CrashLoopBackOff
+#     was exactly this: "flag provided but not defined: -vault-addr".
+#   - There is no file-path flag for the Vault CA cert at all — only
+#     -vault-cacert-bytes, which takes inline PEM content, not a path.
+#     -vault-ca-cert=/vault/tls/ca.crt (the original guess) would have
+#     failed the same way. Below, the container command is wrapped in
+#     `sh -c` so the mounted ca.crt can be read into the flag value with
+#     $(cat ...) — the entrypoint is /bin/vault-k8s, invoked explicitly
+#     via `exec` so it stays PID 1.
+#
+# Wave 2, item 1 step 2 (2026-08-22): -tls-auto/-tls-auto-hosts removed,
+# replaced with -tls-cert-file/-tls-key-file pointing at a cert-manager-
+# issued cert (k8s/vault-injector/03-cert-manager-issuer.yaml). -tls-auto
+# self-generated a cert with a confirmed, real reliability problem — this
+# cluster's own instance expired after ~24h with no renewal, matching a
+# known unresolved upstream issue (hashicorp/vault-helm#787), not a local
+# misconfiguration. Confirmed live before switching: the injector's own
+# certwatcher hot-reloads cert/key file changes from disk regardless of
+# source (-tls-auto or a plain mounted file), so cert-manager rotating
+# the mounted Secret's contents takes effect without a pod restart.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pam-sim-vault-agent-injector-svc
+  namespace: pam-sim
+  labels:
+    app: vault-agent-injector
+spec:
+  selector:
+    app: vault-agent-injector
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-agent-injector
+  namespace: pam-sim
+  labels:
+    app: vault-agent-injector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vault-agent-injector
+  template:
+    metadata:
+      labels:
+        app: vault-agent-injector
+    spec:
+      serviceAccountName: vault-agent-injector
+      containers:
+        - name: sidecar-injector
+          image: hashicorp/vault-k8s:1.7.6
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              exec /bin/vault-k8s agent-inject
+              -vault-address=https://vault.pam-sim.svc.cluster.local:8200
+              -vault-cacert-bytes="$(cat /vault/tls/ca.crt)"
+              -vault-auth-path=auth/kubernetes
+              -vault-image=hashicorp/vault:2.0.4
+              -tls-cert-file=/vault-injector-tls/tls.crt
+              -tls-key-file=/vault-injector-tls/tls.key
+              -log-level=info
+          env:
+            - name: AGENT_INJECT_LISTEN
+              value: ":8080"
+          ports:
+            - containerPort: 8080
+              name: https
+          volumeMounts:
+            - name: vault-ca
+              mountPath: /vault/tls
+              readOnly: true
+            - name: injector-tls
+              mountPath: /vault-injector-tls
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+              scheme: HTTPS
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+              scheme: HTTPS
+            initialDelaySeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+      volumes:
+        - name: vault-ca
+          # Reuses the same vault-tls Secret Vault itself mounts
+          # (k8s/vault/generate-certs.sh) — just needs ca.crt to verify
+          # Vault's serving cert when the injector renders agent sidecar
+          # config.
+          secret:
+            secretName: vault-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: injector-tls
+          # The injector's OWN webhook-serving cert — a completely
+          # different concern from vault-ca above (that one verifies
+          # Vault; this one is what the K8s API server verifies when it
+          # calls this webhook). cert-manager-issued and auto-rotated,
+          # see 03-cert-manager-issuer.yaml.
+          secret:
+            secretName: vault-agent-injector-tls

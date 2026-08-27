@@ -1,0 +1,136 @@
+# Injector annotations below are this build's best-effort translation of
+# the documented vault-k8s pattern for a Job/CronJob workload — NOT
+# verified against a live vault-k8s:1.7.6 injector (see k8s/README.md
+# "Vault 2.0 — major version, unverified"). Two annotations matter most
+# for correctness here and are worth double-checking first if this doesn't
+# work as expected:
+#   - agent-pre-populate-only: without it, the injected vault-agent SIDECAR
+#     runs forever, and a Job/CronJob pod never reaches Completed — the
+#     annotation makes the agent run once as an init container instead.
+#   - agent-inject-token: writes the raw client token to
+#     /vault/secrets/token (rotate_password.py's VAULT_TOKEN_FILE default)
+#     rather than a templated secret file.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rotate-password
+  namespace: pam-sim
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: rotate-password
+  namespace: pam-sim
+spec:
+  # Wave 2 item 3 (2026-08-22): confirmed as a deliberate decision, not a
+  # leftover placeholder — this comment previously said "daily is a
+  # placeholder, not a decision," which is no longer accurate.
+  # Daily, at 03:00 (low-traffic window on this lab cluster — no other
+  # scheduled work contends with it), is a reasonable balance for a
+  # single service credential (svc-deploy): frequent enough to bound the
+  # blast radius if the credential leaks, infrequent enough that a
+  # rotation failure (silent or loud — see item 1's whole finding) has a
+  # realistic daily window to be caught and fixed before it matters. No
+  # compliance driver in this lab demands a shorter interval. Revisit if
+  # `svc-deploy`'s actual usage pattern changes.
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          # Wave 2 item 2 (2026-08-22): stable label, not just the per-run
+          # job-name/controller-uid labels the CronJob controller stamps
+          # automatically. Those change every run (job-name suffix is a
+          # timestamp), so a NetworkPolicy podSelector can't target this
+          # workload across runs without it — confirmed live via `kubectl
+          # get pods --show-labels`, three completed runs, three different
+          # job-name values, no shared label until this one.
+          labels:
+            app: rotate-password
+          annotations:
+            vault.hashicorp.com/agent-inject: "true"
+            vault.hashicorp.com/role: "pam-rotation-k8s"
+            vault.hashicorp.com/agent-inject-token: "true"
+            vault.hashicorp.com/agent-pre-populate-only: "true"
+            vault.hashicorp.com/agent-extra-secret: "vault-tls"
+            # agent-extra-secret mounts the named Secret's keys directly at
+            # /vault/custom (no per-secret subdirectory) — confirmed live
+            # 2026-08-18 via the injected pod's actual volumeMounts, after
+            # the original /vault/custom/vault-tls/ca.crt guess produced
+            # "no such file or directory" on vault-agent-init.
+            vault.hashicorp.com/ca-cert: "/vault/custom/ca.crt"
+            # Without this, the injector writes /vault/secrets/token as
+            # 100:1000 (its own -run-as-user/-run-as-group defaults, the
+            # "vault" uid/gid) — but this image's rotator user (Dockerfile:
+            # `useradd -r -u 1000 rotator`) landed on gid 999, not 1000, so
+            # the app container got EACCES reading its own token. Confirmed
+            # live 2026-08-18 via a debug pod: matching the write group to
+            # rotator's actual gid (999) fixes it without touching the
+            # image.
+            vault.hashicorp.com/agent-run-as-group: "999"
+        spec:
+          serviceAccountName: rotate-password
+          restartPolicy: Never
+          containers:
+            - name: rotate-password
+              # Wave 2 item 4 (2026-08-22): pinned to :v1, not :latest.
+              # Rebuild + re-seed process, from repo root:
+              #   podman build -f k8s/rotation-cronjob/Dockerfile \
+              #     -t pam-sim-rotate-password:v1 .
+              #   podman save localhost/pam-sim-rotate-password:v1 -o /tmp/rotate-password-v1.tar
+              #   sudo k3s ctr images import /tmp/rotate-password-v1.tar
+              # (the Dockerfile COPYs scripts/rotate_password.py from
+              # outside its own directory, so the build context matters).
+              # localhost/ prefix required: Podman tags local builds as
+              # localhost/<name>, and without it kubelet can't find the
+              # image even though it exists locally (same gotcha already
+              # root-caused on grc-access-ai).
+              #
+              # No CI/CD path exists for this repo (confirmed live — no
+              # Jenkinsfile anywhere in pam-sim, unlike keycloak-iam-lab/
+              # grc-access-ai) and none is needed at this project's current
+              # scope; this stays a manual, documented rebuild step rather
+              # than porting in a pipeline. Pinning the tag doesn't by
+              # itself change containerd/kubelet image GC eligibility
+              # (that's based on image ID and last-used time, not the tag
+              # string) — see WAVE2_BUILD_LOG.md Wave 2 item 4 for the real
+              # GC-threshold investigation this pin was tested against, not
+              # assumed to fix on its own. What the pin actually buys:
+              # rebuilding under :latest with IfNotPresent could silently
+              # keep running a stale local image after a code change
+              # (kubelet never re-pulls an already-present tag); :v1 makes
+              # a rebuild require a deliberate tag bump, so a stale image
+              # can't silently persist.
+              image: localhost/pam-sim-rotate-password:v1
+              imagePullPolicy: IfNotPresent
+              env:
+                - name: VAULT_ADDR
+                  value: "https://vault.pam-sim.svc.cluster.local:8200"
+                - name: VAULT_CACERT
+                  value: "/vault/tls/ca.crt"
+                - name: PAM_SIM_TARGET
+                  value: "k8s"
+                - name: PAM_SIM_LOG_FILE
+                  value: "/tmp/rotation.log"
+                - name: PUSHGATEWAY_URL
+                  value: "http://pushgateway.pam-sim.svc.cluster.local:9091"
+              volumeMounts:
+                - name: vault-ca
+                  mountPath: /vault/tls
+                  readOnly: true
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 128Mi
+          volumes:
+            - name: vault-ca
+              secret:
+                secretName: vault-tls
+                items:
+                  - key: ca.crt
+                    path: ca.crt

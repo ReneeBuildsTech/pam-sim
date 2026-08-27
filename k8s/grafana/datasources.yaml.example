@@ -1,0 +1,13 @@
+# Template only — the real Secret (grafana-datasources) is applied
+# directly, never committed. See k8s/README.md for the exact command.
+# Nothing in here is actually secret (just a cluster-internal URL) — kept
+# as a Secret/template anyway for consistency with the same pattern in
+# keycloak-iam-lab and grc-access-ai, not because this one needs it.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus.pam-sim.svc.cluster.local:9090
+    isDefault: true
+    uid: prometheus

@@ -8,16 +8,23 @@ import hvac
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY")
 
-VAULT_ADDR  = "http://127.0.0.1:8200"
-LOG_FILE    = Path.home() / "pam-sim/logs/access.log"
+# Previously hardcoded to http://127.0.0.1:8200, which never actually
+# worked against this repo's Vault — vault.hcl's listener is TLS-only, so
+# an hvac client pointed at plain HTTP would fail to connect at all. Now
+# reads the same VAULT_ADDR / VAULT_CACERT .env.example already defines
+# (and rotate_password.py already reads), rather than a second,
+# inconsistent hardcoded default.
+VAULT_ADDR   = os.getenv("VAULT_ADDR", "https://127.0.0.1:8200")
+VAULT_CACERT = os.getenv("VAULT_CACERT", str(Path.home() / "pam-sim/vault-config/certs/ca.crt"))
+LOG_FILE     = Path.home() / "pam-sim/logs/access.log"
 
 def log_access(user, path):
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(LOG_FILE, "a") as f:
         f.write(f"{datetime.now().isoformat()} user={user} path={path}\n")
 
-def get_vault_client(token):
-    return hvac.Client(url=VAULT_ADDR, token=token)
+def get_vault_client(token=None):
+    return hvac.Client(url=VAULT_ADDR, token=token, verify=VAULT_CACERT)
 
 @app.route("/", methods=["GET", "POST"])
 def login():
@@ -25,7 +32,7 @@ def login():
         username = request.form["username"]
         password = request.form["password"]
         try:
-            result = hvac.Client(url=VAULT_ADDR).auth.userpass.login(
+            result = get_vault_client().auth.userpass.login(
                 username=username, password=password
             )
             session["vault_token"] = result["auth"]["client_token"]
@@ -77,4 +84,13 @@ def logout():
     return redirect(url_for("login"))
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=False)
+    # Previously ran with no ssl_context at all — served plain HTTP despite
+    # README/CHANGELOG both claiming HTTPS on :5000. Reuses the same
+    # cert/key the host Vault listener already uses (same host, same trust
+    # domain, same self-signed CA already gitignored and never committed —
+    # see vault-config/certs/) rather than minting a separate pair. This is
+    # the "add real TLS" side of the fix, not a docs-only correction: the
+    # README's claim is now actually true again.
+    tls_cert = os.getenv("FLASK_TLS_CERT", str(Path.home() / "pam-sim/vault-config/certs/vault.crt"))
+    tls_key  = os.getenv("FLASK_TLS_KEY", str(Path.home() / "pam-sim/vault-config/certs/vault.key"))
+    app.run(host="127.0.0.1", port=5000, debug=False, ssl_context=(tls_cert, tls_key))

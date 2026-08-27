@@ -1,0 +1,50 @@
+# Wave 2 item 2 (2026-08-22): default-deny scoped to this one pod (app:
+# rotate-password — the stable label added in cronjob.yaml this same
+# change, replacing the per-run job-name/controller-uid labels a
+# podSelector can't match across CronJob runs).
+#
+# No ingress: nothing calls into this pod. Egress: vault:8200 (via the
+# injected vault-agent-init sidecar, same pod netns as the rotate-password
+# container — this policy applies pod-wide, not per-container) and
+# pushgateway:9091 (rotate_password.py's push_to_gateway() call,
+# confirmed live in scripts/rotate_password.py:97).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rotate-password-netpol
+  namespace: pam-sim
+spec:
+  podSelector:
+    matchLabels:
+      app: rotate-password
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: vault
+      ports:
+        - port: 8200
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              app: pushgateway
+      ports:
+        - port: 9091
+          protocol: TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

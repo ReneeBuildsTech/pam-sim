@@ -1,0 +1,110 @@
+# Raft integrated storage (not the single-node `storage "file"` backend
+# the host-based build used) — this is the production-shaped path the
+# root README's "Known Limitations" table already named as the remediation
+# for the single-node file backend, so Wave 1 starts on it directly rather
+# than migrating later. Still a single node (vault-0) this wave: `retry_join`
+# stanzas for a 3-node cluster are a real follow-up, not done here — adding
+# replicas beyond 1 to 02-statefulset.yaml today would NOT form a working
+# cluster on its own.
+#
+# api_addr / cluster_addr are hardcoded to vault-0's stable per-pod DNS name
+# rather than templated, because this is a single-replica StatefulSet this
+# wave — the ordinal-0 hostname is the only one that will ever exist. This
+# breaks the moment replicas > 1 (each pod needs ITS OWN hostname in these
+# fields); scaling to a real raft cluster needs either a startup wrapper
+# script that sed's $HOSTNAME into this file per-pod, or a move to the
+# official Helm chart's templating. Flagged, not solved, this wave.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-config
+  namespace: pam-sim
+data:
+  vault.hcl: |
+    ui = true
+
+    storage "raft" {
+      path    = "/vault/data"
+      node_id = "vault-0"
+      # performance_multiplier deliberately not set — 2.0.3's CHANGELOG
+      # added validation rejecting values <= 0, which doesn't affect us
+      # since we're not setting it at all (default applies either way).
+      # Checked, not just assumed.
+    }
+
+    listener "tcp" {
+      address       = "[::]:8200"
+      tls_cert_file = "/vault/tls/tls.crt"
+      tls_key_file  = "/vault/tls/tls.key"
+
+      # unauthenticated_metrics_access lives HERE, nested under the
+      # listener — not in the top-level telemetry stanza below (that's
+      # where it was originally, which produced a real, confirmed startup
+      # warning: "unknown or unsupported field unauthenticated_metrics_access
+      # found in configuration at vault.hcl:48:3"). This has been the
+      # documented location since the 1.x line — checked against the
+      # 2.0.0-2.0.4 CHANGELOG fetched earlier, no entry moved or renamed
+      # it, so this was a placement error in the original build, not a
+      # version-specific change. Lets Prometheus scrape /v1/sys/metrics
+      # without a Vault token — deliberate lab tradeoff, not a default to
+      # carry into a real deployment; see k8s/README.md "Unauthenticated
+      # Vault metrics endpoint" for what to do instead before this goes
+      # anywhere beyond a lab.
+      telemetry {
+        unauthenticated_metrics_access = true
+      }
+    }
+
+    # AWS KMS auto-unseal. kms_key_id intentionally left out of this
+    # stanza — Vault reads it (and region/access_key/secret_key) from the
+    # VAULT_AWSKMS_SEAL_KEY_ID / AWS_REGION / AWS_ACCESS_KEY_ID /
+    # AWS_SECRET_ACCESS_KEY env vars set on the container
+    # (02-statefulset.yaml, sourced from the pam-sim-aws Secret built from
+    # k8s/secrets.env). Keeping the key ID out of the ConfigMap means it's
+    # not sitting in plaintext in a K8s object that's easy to `kubectl get
+    # -o yaml` and copy around — it's still not a secret in the sense the
+    # KMS key ID isn't sensitive on its own, but this keeps one fewer place
+    # it's written down.
+    #
+    # Checked against the real upstream CHANGELOG for 2.0.0 through 2.0.4
+    # (fetched directly from hashicorp/vault on 2026-08-17, not assumed) —
+    # no breaking-change entry for the awskms seal stanza or its env var
+    # names anywhere in that range. That's real evidence, not just "it was
+    # stable in 1.x so it's probably fine" — but a changelog is a summary,
+    # not a guarantee against every internal refactor, so still confirm
+    # against the live `vault server` startup log (it names which seal it
+    # activated) before trusting this actually engaged KMS unseal.
+    seal "awskms" {}
+
+    telemetry {
+      prometheus_retention_time = "24h"
+      disable_hostname          = true
+    }
+
+    # api_addr and cluster_addr must NOT be the same address — Vault
+    # refused to start over this, with a real, confirmed error: "Address
+    # '...:8200' used for both API and cluster addresses". The
+    # vault-internal headless Service (02-statefulset.yaml) already
+    # exposes both ports separately (8200 for client/API traffic, 8201 for
+    # raft/cluster traffic) — api_addr and cluster_addr just weren't
+    # actually pointed at the two different ports it provides.
+    api_addr     = "https://vault-0.vault-internal.pam-sim.svc.cluster.local:8200"
+    cluster_addr = "https://vault-0.vault-internal.pam-sim.svc.cluster.local:8201"
+
+    default_lease_ttl = "1h"
+    max_lease_ttl      = "8h"
+
+    # REQUIRED for 2.0.4, confirmed via the real upstream CHANGELOG (fetched
+    # 2026-08-17), not just general container-best-practice advice:
+    #   - 2.0.0: cap_ipc_lock present (old default behavior)
+    #   - 2.0.1 BREAKING: cap_ipc_lock explicitly SET on the image —
+    #     container runtimes needed to grant IPC_LOCK to run it at all
+    #   - 2.0.2 BREAKING (reversed 2.0.1): cap_ipc_lock REMOVED from the
+    #     image entirely. Containerized Vault can no longer call mlock() —
+    #     HashiCorp's own release notes say operators should set
+    #     disable_mlock = true and disable host swap instead.
+    # 2.0.4 (this build's pin) inherits 2.0.2's removal, so this is not
+    # optional here. Paired with SKIP_SETCAP=true on the container
+    # (02-statefulset.yaml) so the entrypoint doesn't even attempt the now-
+    # pointless setcap call.
+    disable_mlock = true

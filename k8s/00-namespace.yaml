@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pam-sim
+  labels:
+    app.kubernetes.io/part-of: pam-sim
+    # Scopes the Agent Injector's MutatingWebhookConfiguration
+    # (k8s/vault-injector/02-mutatingwebhookconfiguration.yaml) to this
+    # namespace only, so it never evaluates pods in keycloak/grc-p1/default
+    # on the same shared k3s cluster.
+    vault-injection: enabled

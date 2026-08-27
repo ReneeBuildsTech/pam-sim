@@ -21,6 +21,19 @@ This project follows [Semantic Versioning](https://semver.org/).
 ### Fixed
 - Vault TLS validation failure — root-caused to a duplicate listener block in `/etc/vault.d/vault.hcl` (corrected block + a stale stock block both present), causing intermittent serving of the wrong cert; resolved by removing the stale block
 - Vault CLI-vs-app trust gap — `VAULT_CACERT` does not propagate to `hvac`; `verify=` now set explicitly via env var in `rotate_password.py`
+- `web/app.py` — `VAULT_ADDR` was hardcoded to `http://127.0.0.1:8200` (never actually worked against this repo's TLS-only Vault listener) and `app.run()` had no `ssl_context` despite README/CHANGELOG claiming HTTPS on `:5000`; now reads `VAULT_ADDR`/`VAULT_CACERT` from env and actually serves TLS
+- `ansible/playbooks/enforce_vault_baseline.yml` — `svc-deploy` was provisioned with `shell: /bin/bash`, contradicting the `/sbin/nologin` posture README.md and COMPLIANCE.md had always documented; corrected now that session capture no longer depends on an SSH-able shell (see Wave 1 below)
+
+### Added — Wave 1: K8s + Vault (Agent Injector) + Prometheus + Grafana (build pass only)
+- `k8s/vault/` — Vault StatefulSet on raft integrated storage (single node this wave) with a PVC, replacing the single-node `file` storage backend for the K8s target; pinned to `hashicorp/vault:2.0.4` (current stable verified live against Docker Hub's registry, 2026-08-17 — a major version jump from the 1.x line this repo's other docs were written against, flagged in `k8s/README.md`)
+- `k8s/vault/01-configmap.yaml` — AWS KMS auto-unseal (`seal "awskms"`), eliminating the `vault-init.txt` manual-unseal dependency for the K8s target
+- `k8s/vault-provision/` — codifies what were previously one-off, uncommitted `vault write`/`vault audit enable`/`vault policy write` commands (recorded only in SESSION_2_JOURNAL.md) as real, idempotent scripts: AppRole role provisioning, audit device enablement, KV engine mount, policy loading, and Kubernetes auth method setup
+- `k8s/vault-injector/` — Vault Agent Injector (`hashicorp/vault-k8s:1.7.6`) manifests, required for the Injector pattern to function at all per the Kubernetes auth method it depends on
+- `k8s/rotation-cronjob/` — containerized `rotate_password.py` for K8s; `PAM_SIM_TARGET=k8s` skips the OS-level `sudo chpasswd` call (no pod equivalent), Vault-side rotation logic unchanged; pushes `pam_sim_rotation_total` to a Pushgateway for the Grafana panel
+- `k8s/audit/audit-policy.yaml` — Kubernetes API server audit policy capturing `kubectl exec`/`attach`/`portforward` events, as the explicit, disclosed-as-lighter-capability replacement for `session_proxy.sh` in the K8s target (session_proxy.sh's SSH+keystroke approach does not translate to pods and was not adapted)
+- `k8s/prometheus/`, `k8s/grafana/` — Vault telemetry scrape (`unauthenticated_metrics_access`), Pushgateway for the CronJob's metrics, and a dashboard (seal status, secret access rate, rotation success/failure, and an explicit "not yet wired" panel for AppRole login failures rather than a misleading approximation)
+- `aws/kms-vault-unseal/create-kms-key.sh` — KMS key creation for the auto-unseal stanza; **not run this pass** — real billed AWS infrastructure, left for deliberate execution rather than an unattended chain
+- See `k8s/README.md` for the full build log, what's verified vs. best-effort, and open decisions before a walkthrough
 
 ---
 

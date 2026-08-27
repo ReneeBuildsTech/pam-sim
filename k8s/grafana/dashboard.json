@@ -1,0 +1,61 @@
+{
+  "title": "PAM-Sim — Vault (Wave 1)",
+  "uid": "pam-sim-vault-wave1",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Seal Status",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "vault_core_unsealed is a long-standing, stable Vault metric — the one panel in this dashboard built with real confidence in the metric name ahead of a live check.",
+      "targets": [
+        { "expr": "vault_core_unsealed{instance=\"vault-0\"}", "refId": "A" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "SEALED", "color": "red" } } },
+            { "type": "value", "options": { "1": { "text": "UNSEALED", "color": "green" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Secret Access Rate (KV reads/writes)",
+      "type": "timeseries",
+      "gridPos": { "h": 6, "w": 10, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "BEST-EFFORT QUERY, NOT VERIFIED against a live Vault 2.0.4 /v1/sys/metrics dump — this build has no prior experience with Vault's telemetry surface at this major version. Confirm vault_core_handle_request_count is still the right metric (and still named that) before trusting this panel; see k8s/README.md 'Grafana panels are unverified against live data'.",
+      "targets": [
+        { "expr": "sum(rate(vault_core_handle_request_count[5m]))", "refId": "A" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Rotation Success / Failure",
+      "type": "timeseries",
+      "gridPos": { "h": 6, "w": 8, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "description": "Sourced from rotate_password.py's own push_rotation_metric() via Pushgateway — pam_sim_rotation_total is this build's own instrumentation, so the metric name is authoritative (not a guess about Vault's telemetry).",
+      "targets": [
+        { "expr": "sum by (result) (pam_sim_rotation_total)", "refId": "A", "legendFormat": "{{result}}" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "AppRole Login Failures — NOT YET WIRED",
+      "type": "text",
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 6 },
+      "options": {
+        "mode": "markdown",
+        "content": "**This panel is intentionally not a graph.** Standard OSS Vault Prometheus telemetry does not cleanly expose per-auth-method login failure counts (the closest-named metric, `vault_audit_log_request_failure`, measures *audit device write failures*, not authentication failures — using it here would have been actively misleading rather than just approximate).\n\nThe real signal for AppRole login failures is the Vault audit log itself (enabled by `k8s/vault-provision/01-enable-audit.sh`, writing to container stdout) — parsing `type=response` entries where `auth.token_type` is empty and the request path is `auth/approle/login`. That requires a log pipeline (Loki + Promtail, or similar) that is **not in Wave 1 scope** (Prometheus + Grafana only, no log aggregation stack).\n\nClosing this gap is a Wave 2 candidate, not something to fake with a wrong metric now. See k8s/README.md 'AppRole login failures — not implementable this wave' for the full reasoning."
+      }
+    }
+  ]
+}

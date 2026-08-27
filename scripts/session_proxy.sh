@@ -1,5 +1,15 @@
 #!/bin/bash
-# session_proxy.sh — PSM Session Recording Simulation
+# session_proxy.sh — PSM Session Recording Simulation (host-based only).
+#
+# svc-deploy now has /sbin/nologin (ansible/playbooks/enforce_vault_baseline.yml
+# — fixed to match what README/COMPLIANCE.md always claimed), so the
+# default target below is no longer actually SSH-able. This script still
+# works against any OTHER interactively-shelled account passed as $1; it's
+# left as-is rather than removed since it's still a valid host-based demo
+# of the technique. For the K8s target, this approach is explicitly NOT
+# carried forward — see k8s/audit/audit-policy.yaml and k8s/README.md
+# "session_proxy.sh does not translate to K8s" for the lighter-weight
+# kubectl-exec-audit replacement and why it's not full parity.
 
 TARGET_USER="${1:-svc-deploy}"
 TARGET_HOST="${2:-localhost}"

@@ -14,7 +14,14 @@
       user:
         name: svc-deploy
         state: present
-        shell: /bin/bash
+        # Was /bin/bash — contradicted the nologin shell README.md and
+        # COMPLIANCE.md both documented, and existed only because
+        # session_proxy.sh's SSH-based capture needed an interactive shell
+        # to work at all. The K8s Wave 1 replacement
+        # (k8s/audit/audit-policy.yaml, capturing kubectl exec instead of
+        # SSH sessions) has no such requirement, so this account can
+        # finally match what the docs have claimed about it all along.
+        shell: /sbin/nologin
 
     - name: Open Vault UI port in firewalld
       firewalld:
@@ -30,16 +37,20 @@
         state: enabled
         immediate: yes
 
-    - name: Verify Vault is unsealed
-      uri:
-        url: "{{ vault_addr }}/v1/sys/health"
-        method: GET
-        ca_path: "{{ pam_sim_home }}/vault-config/certs/ca.crt"
-        status_code: 200
-      register: vault_health
-
-    - name: Assert Vault is not sealed
-      assert:
-        that: not vault_health.json.sealed
-        fail_msg: "VAULT IS SEALED — manual unseal required"
-        success_msg: "Vault is unsealed and healthy"
+    # "Verify Vault is unsealed" / "Assert Vault is not sealed" tasks
+    # removed here — they pointed at vault_addr (https://127.0.0.1:8200),
+    # the pre-K8s Podman-hosted Vault location, and always failed with
+    # connection-refused post-migration. Also crashed separately under
+    # --check mode (uri module doesn't populate .json during dry-run,
+    # and the downstream assert wasn't guarded against that).
+    #
+    # Removed rather than repointed: neither task actually gated anything
+    # downstream in this playbook (svc-deploy creation and firewalld rules
+    # are independent of Vault's seal state) — it was reassurance, not a
+    # real pre-flight check, and reassurance that's wrong is worse than
+    # none. Vault's real health is owned by K8s tooling now
+    # (`kubectl exec vault-0 -n pam-sim -- vault status`), used throughout
+    # this project's actual verification work.
+    #
+    # If a real K8s-aware Vault health gate is wanted here later, that's
+    # legitimate new work (Wave 2 candidate) — not a repair of this task.

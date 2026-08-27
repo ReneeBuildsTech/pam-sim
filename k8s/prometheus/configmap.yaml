@@ -1,0 +1,41 @@
+# vault-server scrapes /v1/sys/metrics directly — relies on
+# unauthenticated_metrics_access = true in k8s/vault/01-configmap.yaml (see
+# that file's comment for the tradeoff). ca_file verifies Vault's
+# self-signed cert against the same CA vault-tls carries everywhere else
+# in this build, rather than disabling verification.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: pam-sim
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+    scrape_configs:
+      - job_name: vault-server
+        metrics_path: /v1/sys/metrics
+        params:
+          format: ["prometheus"]
+        scheme: https
+        tls_config:
+          ca_file: /etc/prometheus/vault-ca/ca.crt
+          server_name: vault.pam-sim.svc.cluster.local
+        static_configs:
+          - targets:
+              - vault.pam-sim.svc.cluster.local:8200
+            labels:
+              instance: vault-0
+      - job_name: pushgateway
+        honor_labels: true # keep the `result` / `job` labels
+                            # rotate_password.py's push_rotation_metric()
+                            # set, instead of Prometheus overwriting them —
+                            # same reasoning as grc-access-ai's Pushgateway
+                            # scrape config.
+        metrics_path: /metrics
+        scheme: http
+        static_configs:
+          - targets:
+              - pushgateway.pam-sim.svc.cluster.local:9091
+            labels:
+              instance: pushgateway
