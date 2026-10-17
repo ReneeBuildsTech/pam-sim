@@ -674,7 +674,7 @@ item 3 note, which previously called it a placeholder too.
 
 ## 6. Rotation image registry gap (2026-08-22)
 
-Wave 2 item 4. Confirmed live: `find /home/user/pam-sim -iname
+Wave 2 item 4. Confirmed live: `find /home/$USER/pam-sim -iname
 "Jenkinsfile*"` returns nothing — no CI/CD path exists in this repo, and
 none is warranted at its current scope. Stays a manual
 `podman build`/`podman save`/`k3s ctr images import` step.

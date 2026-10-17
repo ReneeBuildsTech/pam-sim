@@ -24,3 +24,4 @@ aws/kms-vault-unseal/*.tfstate
 aws/kms-vault-unseal/*.tfstate.backup
 aws/kms-vault-unseal/.terraform/
 scripts/.redact_local.sh
+*.cast
