@@ -1,14 +1,14 @@
-# P2 — PAM Simulation: Privileged Access Management
+# pam-sim — PAM Simulation: Privileged Access Management
 
 > **Portfolio context:** This project is part of the [ReneeBuilds Identity & Compliance Platform](https://reneebuilds.com).
-> Previous: [P1 — Keycloak IAM Lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) · Next: [P3 — Okta AWS SIEM Stage 2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2)
-> P2 establishes the privileged credential vaulting and session auditing layer that the broader platform's identity controls depend on. It is self-contained — no shared AWS infrastructure — and runs entirely on open-source tooling.
+> Previous: [keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) · Next: [okta-aws-siem-stage2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2)
+> pam-sim establishes the privileged credential vaulting and session auditing layer that the broader platform's identity controls depend on. It is self-contained — no shared AWS infrastructure — and runs entirely on open-source tooling.
 
 ---
 
 ## Portfolio Summary
 
-In regulated environments, the question is not whether privileged credentials exist — it is whether they are vaulted, rotated, and auditable. P2 answers all three: HashiCorp Vault stores privileged credentials behind AppRole machine identity, Ansible and Python orchestrate automated rotation with full playbook logging, a `script`-based session proxy captures every privileged SSH keystroke, and SHA-256 tamper-evident checksums prove the audit trail has not been modified since each rotation event. A Flask audit dashboard surfaces credential retrievals, rotation history, and session logs without exposing secrets to the UI layer.
+In regulated environments, the question is not whether privileged credentials exist — it is whether they are vaulted, rotated, and auditable. pam-sim answers all three: HashiCorp Vault stores privileged credentials behind AppRole machine identity, Ansible and Python orchestrate automated rotation with full playbook logging, a `script`-based session proxy captures every privileged SSH keystroke, and SHA-256 tamper-evident checksums prove the audit trail has not been modified since each rotation event. A Flask audit dashboard surfaces credential retrievals, rotation history, and session logs without exposing secrets to the UI layer.
 
 This is a production-grade PAM architecture — equivalent to CyberArk EPV or BeyondTrust Password Safe — built entirely on open-source tooling with zero vendor licensing.
 
@@ -33,7 +33,7 @@ This is a production-grade PAM architecture — equivalent to CyberArk EPV or Be
 - Wrapped secret interception — `secret_id` wrapped with 120-second TTL; unwrap window too short for intercept-and-replay
 - Audit trail tampering — SHA-256 checksum mismatch on `rotation.hash` is a tamper indicator; Vault audit device logs every API call
 
-**Detection boundary:** P2 detects and prevents unauthorized credential access at the Vault API layer. It does not integrate with a SIEM for real-time alerting — audit logs are local. Cross-platform correlation with Okta and CloudTrail events is available via the P3+ data lake in later platform projects.
+**Detection boundary:** pam-sim detects and prevents unauthorized credential access at the Vault API layer. It does not integrate with a SIEM for real-time alerting — audit logs are local. Cross-platform correlation with Okta and CloudTrail events is available via the P3+ data lake in later platform projects.
 
 **Out of scope:** Network-layer intrusion detection, lateral movement beyond the RHEL 10 host, and Vault HA failover (documented in Known Limitations).
 
@@ -115,7 +115,7 @@ Compliance controls: PCI DSS v4.0 Req 7 · Req 8 · Req 10 · Req 12 · NIST AC-
 ## Component Breakdown
 
 - **Vault server** (`vault-config/vault.hcl`) — TLS listener on `:8200`; file storage backend; audit device writing to `vault-audit.log`; configured via HCL.
-- **HCL policies** (`policies/`) — `pam-admin.hcl` (read/write); `pam-readonly.hcl` (read-only audit); `cpm-rotation.hcl` (rotation-only scoped to `svc-deploy/password`).
+- **HCL policies** (`policies/`) — `pam-admin.hcl` (read/write); `pam-readonly.hcl` (read-only audit); `cpm-rotation.hcl` (rotation-only scoped to `pam/data/linux/svc-deploy` and `pam/metadata/linux/svc-deploy`).
 - **Python rotator** (`scripts/rotate_password.py`) — AppRole authentication; 24-character random password generation; Vault KV v2 write; SHA-256 checksum update on `rotation.log`; structured log entry with ISO8601 timestamp regardless of success or failure.
 - **Ansible playbooks** (`ansible/playbooks/`) — `rotate_passwords.yml`: AppRole auth + credential rotation with full playbook logging; `enforce_vault_baseline.yml`: Vault health and firewall baseline enforcement.
 - **Session proxy** (`scripts/session_proxy.sh`) — intercepts SSH sessions via `script` utility; captures keystrokes and output streams to session index; enables complete forensic reconstruction of privileged session activity.
@@ -273,7 +273,7 @@ equivalent to the "Session proxy" row above.
 
 ## AI Security Forward-Link
 
-P2 generates four independent audit log streams: Vault API events, rotation history, Ansible execution logs, and privileged session captures. In a future iteration, these feed an **AI-assisted privileged access anomaly detection layer** that:
+pam-sim generates four independent audit log streams: Vault API events, rotation history, Ansible execution logs, and privileged session captures. In a future iteration, these feed an **AI-assisted privileged access anomaly detection layer** that:
 - Builds a **baseline of expected rotation cadence and session patterns** per service account — flagging deviations as anomaly scores
 - Enables **SIEM integration** by shipping `vault-audit.log` to the P3 S3 data lake, making privileged credential access events correlatable with Okta auth failures and IAM escalation paths via Athena
 - Produces **labeled privileged session data** (normal rotation vs. emergency access vs. anomalous extraction attempt) as training input for a privileged access abuse classifier
@@ -388,9 +388,9 @@ pam-sim/
 
 | Project | Repo | Relationship |
 |---|---|---|
-| P1 — Keycloak IAM Lab | [ReneeBuildsTech/keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) | Upstream — P1 establishes the identity and realm foundation; P2 adds privileged credential layer |
-| P3 — Okta AWS SIEM Stage 2 | [ReneeBuildsTech/project-3-okta-siem-stage2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2) | Future integration — `vault-audit.log` ships to shared P3 S3 data lake for cross-platform correlation |
-| GRC P1 — Access Certification | [ReneeBuildsTech/grc-access-cert](https://github.com/ReneeBuildsTech/grc-access-cert) | Conceptual peer — GRC P1 certifies identity access; P2 vaults and rotates privileged credentials |
+| keycloak-iam-lab | [ReneeBuildsTech/keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) | Upstream — keycloak-iam-lab establishes the identity and realm foundation; pam-sim adds privileged credential layer |
+| okta-aws-siem-stage2 | [ReneeBuildsTech/project-3-okta-siem-stage2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2) | Future integration — `vault-audit.log` ships to shared P3 S3 data lake for cross-platform correlation |
+| grc-access-ai — Access Certification | [ReneeBuildsTech/grc-access-cert](https://github.com/ReneeBuildsTech/grc-access-cert) | Conceptual peer — grc-access-ai certifies identity access; pam-sim vaults and rotates privileged credentials |
 
 - **Author:** [ReneeBuilds.com](https://reneebuilds.com)
 - **License:** [MIT](LICENSE.md)
