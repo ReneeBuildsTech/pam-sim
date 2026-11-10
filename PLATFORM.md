@@ -32,7 +32,7 @@ This platform builds that connected system from the ground up.
 ┌─────────────────────────────────────────────────────────────────┐
 │              IDENTITY PROVISIONING LAYER                        │
 │                                                                 │
-│  P1 — Keycloak IAM Lab          P2 — PAM Simulation            │
+│  keycloak-iam-lab               pam-sim                        │
 │  (Who gets access and how?)     (How are privileged             │
 │  OIDC · SAML · JML automation   credentials protected?)         │
 │  PostgreSQL audit pipeline      HashiCorp Vault · AppRole       │
@@ -54,7 +54,7 @@ This platform builds that connected system from the ground up.
 ┌─────────────────────┐     ┌──────────────────────────┐
 │  DETECTION LAYER    │     │  POSTURE AUDIT LAYER      │
 │                     │     │                           │
-│  P3 — Okta SIEM     │     │  P4 — IAM Policy Auditor  │
+│  okta-aws-siem      │     │  iam-auditor-ai           │
 │  Runtime identity   │     │  Static policy analysis   │
 │  threat detection   │     │  AI risk narrative (Bedrock│
 │  CloudWatch · SNS   │     │  Async job engine · Flask  │
@@ -66,9 +66,9 @@ This platform builds that connected system from the ground up.
 ┌─────────────────────────────────────────────────────────────────┐
 │                      GRC LAYER                                  │
 │                                                                 │
-│  GRC1 — Access Certification        GRC2 — Compliance Monitor   │
+│  grc-access-ai                      grc-compliance-monitor      │
 │  (Who should still have access?)    (Are controls passing?)     │
-│  Consumes P1 PostgreSQL audit       Validates P2 rotation logs  │
+│  Consumes keycloak-iam-lab audit    Validates pam-sim rotations │
 │  AI certification advisor           AI risk narrative generator │
 │  Bedrock · Guardrails · SQLite      Bedrock · Guardrails        │
 └─────────────────────────────────────────────────────────────────┘
@@ -205,7 +205,7 @@ The goal is not a lab that demonstrates familiarity with tools. It is a platform
 |---|---|---|
 | keycloak-iam-lab | [github.com/ReneeBuildsTech/keycloak-iam-lab](https://github.com/ReneeBuildsTech) | Complete |
 | pam-sim | [github.com/ReneeBuildsTech/pam-sim](https://github.com/ReneeBuildsTech) | Complete |
-| okta-aws-siem | github.com/ReneeBuildsTech/okta-siem | In Progress |
+| okta-aws-siem | github.com/ReneeBuildsTech/okta-aws-siem | In Progress |
 | iam-auditor-ai | github.com/ReneeBuildsTech/iam-policy-auditor | In Progress |
 | grc-access-ai | github.com/ReneeBuildsTech/access-cert-platform | Planned |
 | grc-compliance-monitor | github.com/ReneeBuildsTech/compliance-monitor | Planned |

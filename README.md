@@ -1,7 +1,7 @@
 # pam-sim — PAM Simulation: Privileged Access Management
 
 > **Portfolio context:** This project is part of the [ReneeBuilds Identity & Compliance Platform](https://reneebuilds.com).
-> Previous: [keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) · Next: [okta-aws-siem-stage2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2)
+> Previous: [keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) · Next: [okta-aws-siem-stage2](https://github.com/ReneeBuildsTech/okta-aws-siem-stage2)
 > pam-sim establishes the privileged credential vaulting and session auditing layer that the broader platform's identity controls depend on. It is self-contained — no shared AWS infrastructure — and runs entirely on open-source tooling.
 
 ---
@@ -33,7 +33,7 @@ This is a production-grade PAM architecture — equivalent to CyberArk EPV or Be
 - Wrapped secret interception — `secret_id` wrapped with 120-second TTL; unwrap window too short for intercept-and-replay
 - Audit trail tampering — SHA-256 checksum mismatch on `rotation.hash` is a tamper indicator; Vault audit device logs every API call
 
-**Detection boundary:** pam-sim detects and prevents unauthorized credential access at the Vault API layer. It does not integrate with a SIEM for real-time alerting — audit logs are local. Cross-platform correlation with Okta and CloudTrail events is available via the P3+ data lake in later platform projects.
+**Detection boundary:** pam-sim detects and prevents unauthorized credential access at the Vault API layer. It does not integrate with a SIEM for real-time alerting — audit logs are local. Cross-platform correlation with Okta and CloudTrail events is available via the shared data lake in later platform projects.
 
 **Out of scope:** Network-layer intrusion detection, lateral movement beyond the RHEL 10 host, and Vault HA failover (documented in Known Limitations).
 
@@ -239,7 +239,7 @@ Hardening Profile Summary: Passed: 12 | Failed: 0
 | Flask dashboard TLS | Self-signed cert on `:5000` — browser warning | Nginx reverse proxy with ECDHE-ECDSA-AES256-GCM-SHA384 cipher suite and HSTS headers |
 | Ansible playbooks | Ad-hoc `uri` task pattern | Refactor to `community.hashicorp` collections; modular reusable roles |
 | Session proxy | `script` utility — text stream capture | CyberArk PSM equivalent: protocol-aware recording with video replay and OCR search |
-| No SIEM integration | Audit logs are local only | Ship `vault-audit.log` and rotation logs to shared P3 S3 data lake via Filebeat or Lambda |
+| No SIEM integration | Audit logs are local only | Ship `vault-audit.log` and rotation logs to shared S3 data lake (okta-aws-siem-stage2) via Filebeat or Lambda |
 | Windows accounts (dashboard) | Dashboard shows a "Windows Accounts" stat card, but no playbook/script provisions or manages any Windows-side account — the stat currently always reads 0 | Either implement a Windows-account rotation path (e.g. via `pam/windows/` in Vault, a WinRM-based Ansible role) or remove the stat card until it's real |
 
 ---
@@ -275,7 +275,7 @@ equivalent to the "Session proxy" row above.
 
 pam-sim generates four independent audit log streams: Vault API events, rotation history, Ansible execution logs, and privileged session captures. In a future iteration, these feed an **AI-assisted privileged access anomaly detection layer** that:
 - Builds a **baseline of expected rotation cadence and session patterns** per service account — flagging deviations as anomaly scores
-- Enables **SIEM integration** by shipping `vault-audit.log` to the P3 S3 data lake, making privileged credential access events correlatable with Okta auth failures and IAM escalation paths via Athena
+- Enables **SIEM integration** by shipping `vault-audit.log` to the shared S3 data lake (okta-aws-siem-stage2), making privileged credential access events correlatable with Okta auth failures and IAM escalation paths via Athena
 - Produces **labeled privileged session data** (normal rotation vs. emergency access vs. anomalous extraction attempt) as training input for a privileged access abuse classifier
 
 *Platform trajectory: GRC Engineering → Cloud Security Engineering → AI Security Engineering*
@@ -389,7 +389,7 @@ pam-sim/
 | Project | Repo | Relationship |
 |---|---|---|
 | keycloak-iam-lab | [ReneeBuildsTech/keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) | Upstream — keycloak-iam-lab establishes the identity and realm foundation; pam-sim adds privileged credential layer |
-| okta-aws-siem-stage2 | [ReneeBuildsTech/project-3-okta-siem-stage2](https://github.com/ReneeBuildsTech/project-3-okta-siem-stage2) | Future integration — `vault-audit.log` ships to shared P3 S3 data lake for cross-platform correlation |
+| okta-aws-siem-stage2 | [ReneeBuildsTech/okta-aws-siem-stage2](https://github.com/ReneeBuildsTech/okta-aws-siem-stage2) | Future integration — `vault-audit.log` ships to shared S3 data lake (okta-aws-siem-stage2) for cross-platform correlation |
 | grc-access-ai — Access Certification | [ReneeBuildsTech/grc-access-cert](https://github.com/ReneeBuildsTech/grc-access-cert) | Conceptual peer — grc-access-ai certifies identity access; pam-sim vaults and rotates privileged credentials |
 
 - **Author:** [ReneeBuilds.com](https://reneebuilds.com)
