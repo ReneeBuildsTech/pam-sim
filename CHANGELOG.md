@@ -10,6 +10,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Security
+- `ansible/vars/vault_secrets.yml` untracked and gitignored; `vault_secrets.yml.example` documents the expected `vault_role_id` and `vault_secret_id` variables. The committed file held a single `vault_root_token` value that no playbook referenced, so the playbooks could not have run from it as documented
 - Vault root token revoked and confirmed dead via `token lookup` (403) — prior local build had not fully removed root-token dependency from automation despite `1.0.0` documentation stating AppRole was in place
 - `scripts/rotate_password.py` — completed AppRole login flow refactor (`role_id`/`secret_id`) that had not actually been committed; static root-token reference removed
 - `web/app.py` — removed dead `ROOT_TOKEN` reference; hardcoded Flask `secret_key` replaced with `os.getenv("FLASK_SECRET_KEY")`

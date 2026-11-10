@@ -138,7 +138,7 @@ Compliance controls: PCI DSS v4.0 Req 7 · Req 8 · Req 10 · Req 12 · NIST AC-
 | TLS | OpenSSL — RSA-4096 CA, RSA-2048 server cert, SAN | Self-signed CA eliminates third-party dependency; SAN enforces hostname binding |
 | Web dashboard | Flask | Lightweight audit surface; read-only Vault interaction; no secret material in UI layer |
 | OS | RHEL 10.2 — SELinux enforcing, firewalld, systemd | Enterprise-grade OS hardening baseline; SELinux enforcing mode adds MAC layer above DAC |
-| Credential encryption | Ansible Vault AES256 | `role_id` and `secret_id` encrypted at rest in `vars/vault_secrets.yml` |
+| Credential encryption | Ansible Vault AES256 | `role_id` and `secret_id` encrypted at rest in `vars/vault_secrets.yml` (created from `vault_secrets.yml.example`, gitignored, never committed) |
 | Log integrity | SHA-256 tamper-evident checksums | Rotation hash mismatch is a detectable tamper indicator; maps to NIST SI-7 |
 
 > **Enterprise equivalent:** This stack directly replicates CyberArk EPV (Vault → EPV), CyberArk CPM (Ansible rotation → CPM automated rotation), CyberArk PSM (session proxy → PSM session recording), and CyberArk PTA (audit reporter → PTA threat analytics) — four separate enterprise product modules, reproduced in open-source tooling.
@@ -288,7 +288,7 @@ pam-sim generates four independent audit log streams: Vault API events, rotation
 - RHEL 10 (or compatible) with Python 3.12, Ansible, OpenSSL
 - HashiCorp Vault binary in PATH
 - firewalld active
-- Ansible Vault password file at `ansible/vault-pass/.vault_pass` (gitignored — not included in a fresh clone). Required before `ansible-playbook --syntax-check` or any playbook run will work, since `ansible/vars/vault_secrets.yml` is AES256-encrypted.
+- Ansible Vault password file at `ansible/vault-pass/.vault_pass` (gitignored — not included in a fresh clone). Required before `ansible-playbook --syntax-check` or any playbook run will work, since the playbooks load `ansible/vars/vault_secrets.yml` (AES256-encrypted and gitignored; create it from `ansible/vars/vault_secrets.yml.example` first).
 
 ```bash
 # 1. Generate TLS certificates
@@ -337,7 +337,7 @@ pam-sim/
 │   │   ├── rotate_passwords.yml        # AppRole auth + credential rotation
 │   │   └── enforce_vault_baseline.yml  # Vault health + firewall enforcement
 │   └── vars/
-│       └── vault_secrets.yml           # AES256 encrypted — role_id + secret_id
+│       └── vault_secrets.yml.example   # placeholders — copy to vault_secrets.yml (gitignored)
 ├── policies/
 │   ├── pam-admin.hcl                   # Read/write admin policy
 │   ├── pam-readonly.hcl                # Read-only audit policy
@@ -379,7 +379,7 @@ pam-sim/
 - `vault-data/` (Vault backend storage) excluded — contains live secret material
 - `ansible/vault-pass/` excluded — contains Ansible Vault decryption key
 - `vault-config/certs/*.key` excluded — contains TLS private keys
-- `ansible/vars/vault_secrets.yml` committed encrypted (AES256) — never edit without `ansible-vault`
+- `ansible/vars/vault_secrets.yml` is gitignored; the repository carries only `vault_secrets.yml.example`. Encrypt your own copy with `ansible-vault` and never commit it
 - All automation authenticates via AppRole scoped tokens — no root token in any current script or playbook
 
 ---
