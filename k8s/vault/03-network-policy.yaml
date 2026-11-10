@@ -27,11 +27,11 @@
 # Vault's auth backend fails fast with a generic "permission denied" (not
 # a distinguishable network error) rather than a timeout, which is why
 # this wasn't obvious from the client side alone. Confirmed root cause via
-# `kubectl exec vault-0 -- wget https://DENYLIST_ENTRY_24:6443/healthz` ->
+# `kubectl exec vault-0 -- wget https://<node-ip>:6443/healthz` ->
 # "Connection refused" before this rule existed. Same real post-DNAT
 # backend as the injector's own rule (04-network-policy.yaml) and
 # grc-access-ai's already-documented finding — kube-router enforces
-# egress after Service DNAT, so this targets DENYLIST_ENTRY_24:6443 directly,
+# egress after Service DNAT, so this targets <node-ip>:6443 directly,
 # not the 10.43.0.1 ClusterIP.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -68,7 +68,7 @@ spec:
           protocol: TCP
     - to:
         - ipBlock:
-            cidr: DENYLIST_ENTRY_24/32
+            cidr: <node-ip>/32
       ports:
         - port: 6443
           protocol: TCP

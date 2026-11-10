@@ -495,7 +495,7 @@ touched.
   outbound one to `10.43.0.1:443`, the `kubernetes.default.svc`
   ClusterIP). The injector only renders Vault's address into sidecars it
   injects elsewhere. Real egress rule targets the post-DNAT backend
-  (`DENYLIST_ENTRY_24:6443`, reconfirmed live via
+  (`<node-ip>:6443`, reconfirmed live via
   `kubectl get endpoints kubernetes -n default`, same finding
   grc-access-ai already made for its own workload) + DNS.
 - **prometheus**: ingress from grafana on :9090. Egress to vault:8200 +
@@ -527,15 +527,15 @@ login via a TokenReview call OUT to the K8s API (using the `vault` SA's
 allowing that. Confirmed directly:
 
 ```
-$ kubectl -n pam-sim exec vault-0 -- wget -qO- https://DENYLIST_ENTRY_24:6443/healthz
-wget: can't connect to remote host (DENYLIST_ENTRY_24): Connection refused
+$ kubectl -n pam-sim exec vault-0 -- wget -qO- https://<node-ip>:6443/healthz
+wget: can't connect to remote host (<node-ip>): Connection refused
 ```
 
 Added the same real post-DNAT K8s API egress rule the injector already
-needed (`DENYLIST_ENTRY_24:6443`). Reconfirmed after the fix:
+needed (`<node-ip>:6443`). Reconfirmed after the fix:
 
 ```
-$ kubectl -n pam-sim exec vault-0 -- wget -qO- https://DENYLIST_ENTRY_24:6443/healthz
+$ kubectl -n pam-sim exec vault-0 -- wget -qO- https://<node-ip>:6443/healthz
 wget: server returned error: HTTP/1.1 401 Unauthorized
 ```
 

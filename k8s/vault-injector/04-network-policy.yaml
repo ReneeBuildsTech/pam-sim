@@ -22,7 +22,7 @@
 # need a ClusterRole). Per grc-access-ai's already-documented finding, this
 # cluster's kube-router NetworkPolicy controller enforces egress AFTER
 # Service DNAT, so the rule below targets the real backend
-# (`kubectl get endpoints kubernetes -n default`, DENYLIST_ENTRY_24:6443),
+# (`kubectl get endpoints kubernetes -n default`, <node-ip>:6443),
 # reconfirmed live for pam-sim rather than borrowed blind from that repo.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -46,7 +46,7 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: DENYLIST_ENTRY_24/32
+            cidr: <node-ip>/32
       ports:
         - port: 6443
           protocol: TCP
