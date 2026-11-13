@@ -58,10 +58,9 @@ def dashboard():
                 accounts.append({"path": path + k, "type": mount})
     except Exception:
         pass
-    linux   = sum(1 for a in accounts if a["type"] == "pam")
-    windows = sum(1 for a in accounts if a["type"] != "pam")
+    linux = sum(1 for a in accounts if a["type"] == "pam")
     return render_template("dashboard.html", accounts=accounts,
-                           total=len(accounts), linux=linux, windows=windows)
+                           total=len(accounts), linux=linux)
 
 @app.route("/retrieve/<path:secret_path>")
 def retrieve(secret_path):
