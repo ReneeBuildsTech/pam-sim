@@ -206,9 +206,9 @@ The goal is not a lab that demonstrates familiarity with tools. It is a platform
 | keycloak-iam-lab | [github.com/ReneeBuildsTech/keycloak-iam-lab](https://github.com/ReneeBuildsTech) | Complete |
 | pam-sim | [github.com/ReneeBuildsTech/pam-sim](https://github.com/ReneeBuildsTech) | Complete |
 | okta-aws-siem | github.com/ReneeBuildsTech/okta-aws-siem | In Progress |
-| iam-auditor-ai | github.com/ReneeBuildsTech/iam-policy-auditor | In Progress |
-| grc-access-ai | github.com/ReneeBuildsTech/access-cert-platform | Planned |
-| grc-compliance-monitor | github.com/ReneeBuildsTech/compliance-monitor | Planned |
+| iam-auditor-ai | github.com/ReneeBuildsTech/iam-auditor-ai | In Progress |
+| grc-access-ai | github.com/ReneeBuildsTech/grc-access-ai | Planned |
+| grc-compliance-monitor | github.com/ReneeBuildsTech/grc-compliance-monitor | Planned |
 
 ---
 

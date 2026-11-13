@@ -390,7 +390,7 @@ pam-sim/
 |---|---|---|
 | keycloak-iam-lab | [ReneeBuildsTech/keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) | Upstream — keycloak-iam-lab establishes the identity and realm foundation; pam-sim adds privileged credential layer |
 | okta-aws-siem-stage2 | [ReneeBuildsTech/okta-aws-siem-stage2](https://github.com/ReneeBuildsTech/okta-aws-siem-stage2) | Future integration — `vault-audit.log` ships to shared S3 data lake (okta-aws-siem-stage2) for cross-platform correlation |
-| grc-access-ai — Access Certification | [ReneeBuildsTech/grc-access-cert](https://github.com/ReneeBuildsTech/grc-access-cert) | Conceptual peer — grc-access-ai certifies identity access; pam-sim vaults and rotates privileged credentials |
+| grc-access-ai — Access Certification | [ReneeBuildsTech/grc-access-ai](https://github.com/ReneeBuildsTech/grc-access-ai) | Conceptual peer — grc-access-ai certifies identity access; pam-sim vaults and rotates privileged credentials |
 
 - **Author:** [ReneeBuilds.com](https://reneebuilds.com)
 - **License:** [MIT](LICENSE.md)
