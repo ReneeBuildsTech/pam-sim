@@ -240,11 +240,10 @@ Hardening Profile Summary: Passed: 12 | Failed: 0
 | Ansible playbooks | Ad-hoc `uri` task pattern | Refactor to `community.hashicorp` collections; modular reusable roles |
 | Session proxy | `script` utility — text stream capture | CyberArk PSM equivalent: protocol-aware recording with video replay and OCR search |
 | No SIEM integration | Audit logs are local only | Ship `vault-audit.log` and rotation logs to shared S3 data lake (okta-aws-siem-stage2) via Filebeat or Lambda |
-| Windows accounts (dashboard) | Dashboard shows a "Windows Accounts" stat card, but no playbook/script provisions or manages any Windows-side account — the stat currently always reads 0 | Either implement a Windows-account rotation path (e.g. via `pam/windows/` in Vault, a WinRM-based Ansible role) or remove the stat card until it's real |
 
 ---
 
-## Wave 1: Kubernetes + Vault Agent Injector (in progress, build pass only)
+## Wave 1: Kubernetes + Vault Agent Injector (Complete, build pass only)
 
 `k8s/` contains a build-only pass at moving Vault onto K8s (StatefulSet +
 raft storage + AWS KMS auto-unseal), standing up the Kubernetes auth
