@@ -2,9 +2,9 @@
 
 Format matches keycloak-iam-lab/grc-access-ai's own `docs/WAVE2_BUILD_LOG.md`
 — same discipline: live verification over config review, negative
-tests proven not asserted, corrections documented in the open. See
-`wave2-scope-session.md` for the full Wave 2 priority list this work
-comes from.
+tests proven not asserted, corrections documented in the open. This
+work comes from the Wave 2 priority list set in a scoping session (its
+working note has since been removed from the repo).
 
 ## 1. Agent Injector `failurePolicy: Ignore` → `Fail` (2026-08-22)
 
@@ -89,7 +89,7 @@ timestamp the API server's error reports as the cert's `NotAfter`,
 `certwatcher` log line exists since — the cert was issued with what
 looks like a ~24h lifetime and was never renewed before expiry. This
 is real, specific, timestamped evidence for the "known upstream timing
-issue vs. local misconfiguration" question `wave2-scope-session.md`
+issue vs. local misconfiguration" question the scoping session
 flagged as needing investigation before picking a durable fix — it
 looks structurally like the self-rotation isn't renewing proactively
 ahead of a short cert lifetime, not a one-off race.
@@ -669,7 +669,7 @@ exactly as-is. The change is that its comment no longer calls it a
 placeholder — it now states the real rationale (daily rotation for a
 single service credential is a reasonable security/operational balance
 for this lab; 03:00 is a low-traffic window; no compliance driver
-demands anything shorter). Mirrored in `wave2-scope-session.md`'s own
+demands anything shorter). Mirrored in the scoping session's own
 item 3 note, which previously called it a placeholder too.
 
 ## 6. Rotation image registry gap (2026-08-22)
