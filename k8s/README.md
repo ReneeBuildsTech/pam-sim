@@ -490,8 +490,8 @@ rotation-success/failure panel is this build's own instrumentation
    before or during the walkthrough, and who owns the narrower
    KMS-only IAM policy it recommends over reusing the Bedrock/SNS
    credentials wholesale.
-5. Decide the CronJob schedule in `k8s/rotation-cronjob/cronjob.yaml`
-   (currently a `0 3 * * *` placeholder, not a decision).
+5. ~~Decide the CronJob schedule in `k8s/rotation-cronjob/cronjob.yaml`~~
+   — **done, 2026-08-22.** `0 3 * * *` is a deliberate decision, not a placeholder; the rationale is in the CronJob's own comment and in `WAVE2_BUILD_LOG.md` section 5.
 6. Decide whether wiring the k3s audit policy (a control-plane change
    affecting keycloak-iam-lab and grc-p1 too, not just this namespace) is
    in scope for this walkthrough or a separate, more carefully-timed
