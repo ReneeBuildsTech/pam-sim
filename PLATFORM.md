@@ -170,7 +170,7 @@ Enterprise equivalent: SailPoint IdentityNow, Saviynt, or any IGA platform runni
 ### grc-compliance-monitor (Complete)
 **Continuous compliance posture scoring.**
 
-Validates that controls are actually operating — not just documented. Ingests pam-sim rotation logs and tamper-evidence hashes, iam-auditor-ai IAM audit findings, and cross-project Athena query results to produce a continuous compliance score across PCI DSS, NIST 800-53, SOX, and HIPAA control families. AI-generated risk narratives per finding. XML context isolation tags defend against indirect prompt injection at the model boundary. PRAGMA schema pre-flight verification eliminates race conditions in automated pipeline runs.
+Validates that controls are actually operating — not just documented. Ingests AWS Config drift events through EventBridge and a Lambda, assigns each finding a risk level with Bedrock, keeps them in a local SQLite evidence ledger behind a reviewer dashboard, and sends CRITICAL findings over SNS. Its implemented controls are mapped to PCI DSS v4.0, NIST SP 800-53, SOX ITGC, ISO 27001 and the HIPAA Security Rule; SOX, ISO 27001 and HIPAA are mapped, not evaluated by the code. Joining its findings to iam-auditor-ai's audit data through the shared Athena catalog is planned. AI-generated risk narratives per finding. XML context isolation tags defend against indirect prompt injection at the model boundary. PRAGMA schema pre-flight verification eliminates race conditions in automated pipeline runs.
 
 Key controls: PCI DSS Req 10.4.1 — daily log review. NIST 800-53 CA-7 — continuous monitoring. SOX ITGC — control operating effectiveness. HIPAA § 164.308(a)(8) — periodic evaluation.
 
