@@ -300,7 +300,7 @@ The rotation rule catches an extra rotation in a local day. It does not detect a
 
 **What I checked**
 - 114 unit tests in `audit-ship/tests/`: the 28 shipper tests plus tests for the alert rules, with a positive and a negative synthetic fixture for every rule.
-- Replaying the live container log through the rules gave the expected hits. On 2026-11-19 a deliberate unauthenticated read of a `sys/` path produced a published denied-request digest.
+- Replaying the live container log through the rules gave the expected hits. On 2026-11-19 I fired two of the rules on purpose against the k3s Vault: an unauthenticated read of a `sys/` path (denied-request) and a login with a role that does not exist (auth-failure). Each published one digest to SNS and the mail arrived. The other six rules are covered by synthetic fixtures only; I haven't seen them fire on live traffic.
 - A second run right after the first shipped nothing new and wrote nothing.
 - After loading, Athena's per-day event counts matched what the shipper reported: 139 events from a one-time load of the June-July host-build log, and 42 from the cluster between 2026-11-14 and 2026-11-18.
 
