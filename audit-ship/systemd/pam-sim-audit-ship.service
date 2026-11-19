@@ -10,6 +10,10 @@ WorkingDirectory=%h/pam-sim/audit-ship
 # only stages files and prints a dry-run summary.
 Environment=GO=1
 Environment=KUBECONFIG=%h/.kube/config
+# Optional alert settings (PAM_SIM_ALERT_*, see INSTALL.txt). The leading dash
+# means the unit still starts when the file does not exist; without a topic
+# ARN in it, alert hits are only logged.
+EnvironmentFile=-%h/.config/pam-sim-audit-ship/env
 # AWS credentials come from the VM's default AWS CLI profile (no new
 # credential). To pin a profile explicitly, add: Environment=AWS_PROFILE=<name>
 ExecStart=/usr/bin/python3 %h/pam-sim/audit-ship/ship_vault_audit.py --source cluster

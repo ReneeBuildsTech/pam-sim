@@ -33,7 +33,7 @@ I built this to learn how the pieces of a PAM tool fit together, using open-sour
 - Wrapped secret interception — `secret_id` wrapped with 120-second TTL; unwrap window too short for intercept-and-replay
 - Audit trail tampering — SHA-256 checksum mismatch on `rotation.hash` is a tamper indicator; Vault audit device logs every API call. `rotation.hash` sits beside `rotation.log` on the same host, so someone with write access to both can change both.
 
-**Detection boundary:** pam-sim enforces access at the Vault API layer (AppRole, scoped policies) and logs it; it doesn't alert in real time. The original host build keeps its audit logs local. In the k3s build, Vault's audit events are shipped hourly to the shared S3 data lake and are queryable in Athena. Nothing alerts on them yet, and I haven't run a join against the Okta or CloudTrail data.
+**Detection boundary:** pam-sim enforces access at the Vault API layer (AppRole, scoped policies) and logs it. The original host build keeps its audit logs local. In the k3s build, Vault's audit events are shipped hourly to the shared S3 data lake and are queryable in Athena, and the same hourly batch on the VM that runs Vault checks them against eight alert rules and publishes hits to an SNS topic. Those alerts are not real-time. If the VM is off, nothing ships and nothing alerts, and a late or missed rotation is not detected. Planned: a lake-side heartbeat for shipper silence (which would also catch a missed rotation) and scheduled queries (Athena, Lambda, SNS). I haven't correlated these events with the Okta or CloudTrail data; that would be a time-window correlation, after a CloudTrail table exists.
 
 **Out of scope:** Network-layer intrusion detection, lateral movement beyond the RHEL 10 host, and Vault HA failover (documented in Known Limitations).
 
@@ -241,7 +241,7 @@ Hardening Profile Summary: Passed: 12 | Failed: 0
 | Flask dashboard TLS | Self-signed cert on `:5000` — browser warning | Nginx reverse proxy with ECDHE-ECDSA-AES256-GCM-SHA384 cipher suite and HSTS headers |
 | Ansible playbooks | Ad-hoc `uri` task pattern | Refactor to `community.hashicorp` collections; modular reusable roles |
 | Session proxy | `script` utility — text stream capture | CyberArk PSM equivalent: protocol-aware recording with video replay and OCR search |
-| SIEM integration | Host build: audit logs stay local. k3s build: Vault audit events ship hourly to the shared S3 data lake (from 2026-11-14) and are queryable in Athena. I loaded the June-July host-build log once. Nothing alerts on the events, and rotation, Ansible and session logs aren't shipped | Real-time alerting on the audit stream (scheduled Athena queries or an EventBridge rule); ship the other three log sources |
+| SIEM integration | Host build: audit logs stay local. k3s build: Vault audit events ship hourly to the shared S3 data lake (from 2026-11-14) and are queryable in Athena. I loaded the June-July host-build log once. An hourly batch on the VM that runs Vault checks new events against eight alert rules and publishes hits to SNS. It is not real-time, nothing ships or alerts while the VM is off, and a late or missed rotation is not detected. Rotation, Ansible and session logs aren't shipped | A lake-side heartbeat for shipper silence (which would also catch a missed rotation); scheduled queries (Athena, Lambda, SNS); ship the other three log sources |
 | Audit-log integrity | `rotation.hash` is stored beside `rotation.log` on the same host, so someone with write access to both can change both | Ship `rotation.log` and `rotation.hash` off-host to storage the rotation account can't modify |
 
 ---
@@ -281,14 +281,32 @@ equivalent to the "Session proxy" row above.
 
 `audit-ship/ship_vault_audit.py` reads the Vault pod's audit log (`kubectl logs`, namespace `pam-sim`) and writes the audit events to the shared S3 bucket under `source=pam-sim/`, one file per UTC day. A systemd user timer runs it hourly on the VM. If the pod has restarted, it also reads the previous container log. A checkpoint file records the last event shipped, and each object's key is built from the first and last event times in it, so a rerun writes the same objects instead of duplicates. Before anything uploads, it scans the batch for values on a denylist and for 12-digit numbers; a hit stops the run with nothing written. The Athena table is `vault_audit_logs`, in the same database as the Okta logs, defined in [`aws/athena/vault_audit_logs.sql`](aws/athena/vault_audit_logs.sql). [`audit-ship/INSTALL.txt`](audit-ship/INSTALL.txt) has the setup steps.
 
+**Alert rules**
+
+In cluster mode, the same hourly run also checks the events that are new since the checkpoint against the rules below and publishes the hits to an SNS topic, one digest per rule (at most 10 entries each, then a count of the rest). Alerting and shipping run independently: an S3 failure doesn't block the alerts, an SNS failure doesn't block the upload, and hits that fail to publish are retried on the next run. Setup and a verification checklist are in `audit-ship/INSTALL.txt`.
+
+| Rule | Severity | Fires on |
+|---|---|---|
+| denied-request | MEDIUM | A "permission denied" response, except on login paths |
+| root-token-use | CRITICAL | The root policy on the token, or a `sys/generate-root` path |
+| policy-change | HIGH | Write or delete on ACL policies, auth methods, mounts, auth roles or auth config (the message says applied, denied or unknown) |
+| auth-failure | MEDIUM, HIGH at 5 or more in one run | A failed login on an `auth/*/login` path |
+| rotation-wrong-identity | HIGH | Write or delete on `svc-deploy`'s data or metadata path by a token without the rotation policy |
+| rotation-extra-run | MEDIUM | A second rotation write to `svc-deploy`'s data path on the same local day (America/New_York); the first write of a day never alerts |
+| audit-or-seal-change | CRITICAL | Write on `sys/audit/*`, `sys/seal` or `sys/step-down` |
+| credential-read | MEDIUM | Read of `svc-deploy`'s data path by a token without the rotation policy (the `vault kv get` demo above triggers it) |
+
+The rotation rule catches an extra rotation in a local day. It does not detect a late or missed rotation; a lake-side heartbeat is planned for that.
+
 **What I checked**
-- 28 unit tests in `audit-ship/tests/`.
+- 95 unit tests in `audit-ship/tests/`: the 28 shipper tests plus tests for the alert rules, with a positive and a negative synthetic fixture for every rule.
+- Replaying the live container log through the rules gave no hits. I haven't seen any of the rules fire on live traffic.
 - A second run right after the first shipped nothing new and wrote nothing.
 - After loading, Athena's per-day event counts matched what the shipper reported: 139 events from a one-time load of the June-July host-build log, and 42 from the cluster between 2026-11-14 and 2026-11-18.
 
 **What it doesn't do**
-- Nothing alerts on these events.
-- I haven't written a join to the Okta or CloudTrail data.
+- Alerts are an hourly batch, not real-time. If the VM is off, nothing ships and nothing alerts, and a late or missed rotation is not detected. Planned: a lake-side heartbeat for shipper silence (which would also catch a missed rotation) and scheduled queries (Athena, Lambda, SNS).
+- I haven't correlated these events with the Okta or CloudTrail data. That would be a time-window correlation, after a CloudTrail table exists.
 - k3s events before 2026-11-14 aren't in the lake. Nothing shipped them, and container logs keep about 4 days.
 - The VM runs on my laptop, so downtime leaves gaps once events age out of the container log.
 - An event that arrives with a time earlier than the checkpoint is skipped.

@@ -4,7 +4,8 @@ audit-ship install notes (user-level systemd units)
 Nothing here has been run for you. Do these steps yourself, in order. The
 Athena table (step 2) is needed before the data is queryable, and step 3 is an
 optional one-time load of an older local audit file. The shipper's cluster mode
-does not depend on either.
+does not depend on either. Step 8 (alerting) is optional and independent of the
+shipping steps; the Alerting section below explains it.
 
 0. Prerequisites
    - kubectl can read the cluster:   kubectl -n pam-sim get pod vault-0
@@ -57,6 +58,140 @@ does not depend on either.
        systemctl --user start pam-sim-audit-ship.service      # optional immediate run
        journalctl --user -u pam-sim-audit-ship.service -n 30 --no-pager   # prints nothing if the journal is volatile; see note 3
 
+8. Alerting (optional): see "Alerting" below, then "Verify alerting".
+
+Alerting
+========
+
+What it does. Each run of the shipper checks the audit events that are new since
+the checkpoint against eight rules and publishes the hits to an SNS topic, one
+digest per headline rule. The unit runs hourly, so alerts are an hourly batch,
+not real-time. If the VM is off, nothing ships and nothing alerts. File mode
+(--source file) does not evaluate the rules. A dry run (no GO=1) evaluates and
+logs the hits but publishes nothing and keeps no alert state. The rules are
+covered by synthetic fixtures in audit-ship/tests/.
+
+  rule                     severity  fires on
+  denied-request           MEDIUM    a response with "permission denied", other than a login path
+  root-token-use           CRITICAL  the root policy on the token, or any sys/generate-root path
+  policy-change            HIGH      write or delete on sys/policies/acl/*, sys/policy/*, sys/auth/*,
+                                     sys/mounts/*, auth/*/role/*, auth/*/config (outcome in the message:
+                                     applied, denied or unknown)
+  auth-failure             MEDIUM    a failed auth/*/login (HIGH at 5 or more in one run)
+  rotation-wrong-identity  HIGH      write or delete on pam/data|metadata/linux/svc-deploy by a token
+                                     without the rotation policy
+  rotation-extra-run       MEDIUM    a second update/create of pam/data/linux/svc-deploy by the rotation
+                                     identity on the same local calendar day (the first never alerts)
+  audit-or-seal-change     CRITICAL  write on sys/audit/*, sys/seal, sys/step-down
+  credential-read          MEDIUM    read of pam/data/linux/svc-deploy by a token without the
+                                     rotation policy
+
+credential-read note: the README's own demo command, `vault kv get -mount=pam
+linux/svc-deploy`, run with an admin token, triggers this rule. That is expected.
+
+rotation-extra-run in one sentence: a second rotation write in one local day
+alerts; late or missed rotations are not alerted.
+
+Not covered: a late or missed rotation (the absence of an event) is not detected,
+and there is no heartbeat for the shipper itself going silent. A message for one
+run holds at most 10 entries per rule, then "+N more".
+
+A. The SNS topic
+   Use or create a standard SNS topic with an email subscription (confirm the
+   subscription from the mailbox). Whatever identity the shipper runs as, found
+   through the default AWS credential chain, needs sns:Publish on that topic.
+   The topic's region is taken from its ARN.
+
+B. The environment file (mode 600)
+       mkdir -p ~/.config/pam-sim-audit-ship
+       install -m 600 /dev/null ~/.config/pam-sim-audit-ship/env
+       # then edit it: plain NAME=value lines, no "export", no quotes
+   Variables and defaults:
+       PAM_SIM_ALERT_TOPIC_ARN            no default. The topic ARN. Only ever read from here.
+       PAM_SIM_ALERT_AUTHFAIL_HIGH_AT     5. auth-failure becomes HIGH at this many in one run.
+       PAM_SIM_ALERT_ROTATION_POLICY      cpm-rotation. Policy name of the rotation identity.
+       PAM_SIM_ALERT_ROTATION_TZ          America/New_York. Zone that defines "the same calendar day"
+                                          for rotation-extra-run (the rotation CronJob's zone).
+   Without PAM_SIM_ALERT_TOPIC_ARN the hits are evaluated and logged, nothing is
+   published, that part exits 0, and the hits are not queued. A bad value for any
+   other variable is logged and its default is used. If the zone database is not
+   installed, rotation-extra-run is switched off and a warning is logged on
+   every run.
+
+C. Install the updated unit
+   The unit runs the script from ~/pam-sim/audit-ship, so this commit must be in
+   that clone first. The unit file now has EnvironmentFile=-%h/.config/pam-sim-audit-ship/env
+   (the dash makes the file optional). Copy it and reload:
+       cp ~/pam-sim/audit-ship/systemd/pam-sim-audit-ship.service ~/.config/systemd/user/
+       systemctl --user daemon-reload
+   The timer does not need to be restarted.
+
+D. How it behaves
+   - Alerting and shipping are independent. An S3 or denylist failure does not
+     stop alerts, and an SNS failure does not stop the S3 upload. Either failure
+     gives a non-zero exit and a log line.
+   - Hits that could not be published are kept (up to 500) and retried on the next
+     run, even if that run cannot reach the cluster. Published hits are remembered
+     for 14 days so the same request is not alerted twice.
+   - rotation-extra-run keeps the distinct request ids of the rotation writes of each
+     local day in alerts.json (rotation_writes, 14 days, at most 50 ids per day), so a
+     rerun of the same events cannot count a write twice. --replay keeps the same count
+     in memory only.
+   - The message body is passed to the aws CLI as file://<temp file>, a mode 600
+     file that is removed right after the call. The aws CLI is started with an
+     argument list, not through a shell.
+   - A "possible gap" log line and a gap flag appear when the oldest event in the
+     retrieved log is newer than the checkpoint (events may have aged out of the
+     container log while nothing ran). The flag does not change the exit code and
+     does not block shipping.
+
+E. Try the rules on a log without touching AWS or any state
+       KUBECONFIG=$HOME/.kube/config kubectl logs vault-0 -n pam-sim | \
+         python3 ~/pam-sim/audit-ship/ship_vault_audit.py --replay -
+   It prints a hit count per rule and the operation and path of each hit.
+
+Verify alerting
+===============
+
+Do these yourself after step C. Nothing here has been run for you.
+
+1. Test message. Needs PAM_SIM_ALERT_TOPIC_ARN in the environment file; export it
+   for this one command (the first line reads the file, the second runs the test):
+       set -a; . ~/.config/pam-sim-audit-ship/env; set +a
+       python3 ~/pam-sim/audit-ship/ship_vault_audit.py --send-test-alert
+   Confirm that a mail with the subject "[PAM-SIM VAULT] TEST - alert path check"
+   arrives. It changes no state. The command exits 0 when the publish call
+   succeeds; it cannot tell you the mail was delivered.
+
+2. Denied request (denied-request). Keep the port-forward from k8s/README.md
+   running (kubectl port-forward svc/vault 8200:8200 -n pam-sim) and use the
+   VAULT_ADDR and VAULT_CACERT you use for the k3s build. Make one unauthenticated
+   read of a sys/ path (curl sends no token; the vault CLI might pick one up from
+   ~/.vault-token):
+       curl --cacert "$VAULT_CACERT" "$VAULT_ADDR/v1/sys/policies/acl/default"
+   The answer is "permission denied". Then run the service by hand:
+       systemctl --user start pam-sim-audit-ship.service
+   and confirm a mail with the subject "[PAM-SIM VAULT] MEDIUM - denied-request".
+
+3. Failed login (auth-failure). One login attempt with bogus credentials against
+   an auth/*/login path:
+       curl --cacert "$VAULT_CACERT" -X PUT \
+         -d '{"role":"no-such-role","jwt":"not-a-real-token"}' \
+         "$VAULT_ADDR/v1/auth/kubernetes/login"
+   Run the service by hand as in step 2 and confirm a mail with the subject
+   "[PAM-SIM VAULT] MEDIUM - auth-failure". One failure is MEDIUM; it becomes HIGH
+   only at PAM_SIM_ALERT_AUTHFAIL_HIGH_AT or more in one run.
+
+4. Status. Read-only, no AWS call:
+       python3 ~/pam-sim/audit-ship/ship_vault_audit.py --status
+   It prints the last successful run, the last SNS result, the number of pending
+   hits and the gap flag. After steps 2 and 3 expect "last SNS result: ok" and
+   "pending alert hits: 0".
+
+If a mail does not arrive: run --status (a "failed" result and pending hits mean
+the publish call failed; look at the journal for the first line of the aws error),
+check sns:Publish on the topic, and check that the subscription was confirmed.
+
 Uninstall
        systemctl --user disable --now pam-sim-audit-ship.timer
        rm ~/.config/systemd/user/pam-sim-audit-ship.service ~/.config/systemd/user/pam-sim-audit-ship.timer
@@ -65,9 +200,13 @@ Uninstall
 Files the shipper keeps (safe to inspect, not to hand-edit)
        ~/.local/state/pam-sim-audit-ship/checkpoint.json   last shipped event time, tie hashes, pod state
        ~/.local/state/pam-sim-audit-ship/staging/          staged files; emptied after a successful upload
+       ~/.local/state/pam-sim-audit-ship/alerts.json       alert state (mode 600): sent hits, pending hits,
+                                                           rotation writes per day, last run, last SNS
+                                                           result, gap flag
+       ~/.config/pam-sim-audit-ship/env                    optional alert settings (mode 600, yours to edit)
 
-If a run exits non-zero: exit 1 is a failure (kubectl, aws, checkpoint), exit 2
-means the denylist scan hit and nothing was uploaded. The log lines on stderr
+If a run exits non-zero: exit 1 is a failure (kubectl, aws, checkpoint, or an alert
+publish), exit 2 means the denylist scan hit and nothing was uploaded. The log lines on stderr
 (journalctl) contain counts and entry numbers only, never event text.
 
 Notes

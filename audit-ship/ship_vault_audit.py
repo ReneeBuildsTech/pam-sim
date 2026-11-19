@@ -13,6 +13,16 @@ The upload (and the checkpoint update that follows it) happens only when the
 environment variable GO=1 is set. Without it the run is a dry run: files are
 staged and summarised, AWS is not called and the checkpoint is not touched.
 
+Alerting (cluster mode, GO=1): the events that are new in this run are checked
+against the rules in alert_rules.py and the hits are published to an SNS topic
+(PAM_SIM_ALERT_TOPIC_ARN) as one digest per headline rule. Alerting and
+shipping are independent: a failure in one does not stop the other, and either
+failure gives a non-zero exit. Alert state is kept in alerts.json next to the
+checkpoint, never in the checkpoint.
+
+Other modes: --replay - (rules over stdin, no AWS, no state), --send-test-alert
+(one labelled test message), --status (read-only view of the state files).
+
 Standard library only; kubectl and aws are called through subprocess.
 Log lines go to stderr and never contain event payloads.
 """
@@ -26,7 +36,11 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from collections import Counter, namedtuple
+
+import alert_rules
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -461,6 +475,182 @@ def upload(batches, bucket, runner, out):
 
 
 # --------------------------------------------------------------------------
+# Alert state (alerts.json: separate from the checkpoint)
+# --------------------------------------------------------------------------
+
+ALERT_STATE_VERSION = 1
+SENT_RETENTION_DAYS = 14
+PENDING_CAP = 500
+TOPIC_ENV = "PAM_SIM_ALERT_TOPIC_ARN"
+TEST_SUBJECT = "[PAM-SIM VAULT] TEST - alert path check"
+TEST_BODY = (
+    "TEST MESSAGE from the pam-sim audit-log shipper (--send-test-alert).\n"
+    "This is not a Vault event and needs no action. It only checks that the\n"
+    "alert path can publish to this topic.\n"
+)
+_ARN_RE = re.compile(r"^arn:aws[a-z-]*:sns:([a-z0-9-]+):[0-9]{12}:[A-Za-z0-9_.-]{1,256}$")
+
+
+def new_alert_state():
+    return {
+        "version": ALERT_STATE_VERSION,
+        "sent": {},
+        "pending": [],
+        "last_success_run": None,
+        "last_sns_result": "none",
+        "last_sns_time": None,
+        "gap": False,
+        "last_gap_at": None,
+        "rotation_writes": {},
+    }
+
+
+def load_alert_state(path):
+    """Read alerts.json (empty state if absent). Never writes. ShipError if unreadable."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return new_alert_state()
+    except (OSError, ValueError) as exc:
+        raise ShipError("alerts.json unreadable (%s)" % type(exc).__name__)
+    if (
+        not isinstance(data, dict)
+        or data.get("version") != ALERT_STATE_VERSION
+        or not isinstance(data.get("sent"), dict)
+        or not isinstance(data.get("pending"), list)
+        or not isinstance(data.get("rotation_writes", {}), dict)
+    ):
+        raise ShipError("alerts.json has an unexpected format")
+    state = new_alert_state()
+    state.update(data)
+    return state
+
+
+def save_alert_state(path, state):
+    save_checkpoint(path, state)  # same atomic write, directory 0700, file 0600
+
+
+def iso_seconds(epoch):
+    return datetime.datetime.fromtimestamp(int(epoch), tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def hit_key(hit):
+    return "%s|%s" % (hit["rule"], hit["request_id"])
+
+
+def prune_sent(state, now):
+    cutoff = now - SENT_RETENTION_DAYS * 86400
+    state["sent"] = {k: t for k, t in state["sent"].items() if isinstance(t, (int, float)) and t >= cutoff}
+
+
+# --------------------------------------------------------------------------
+# SNS (aws CLI through the injected runner; the default credential chain)
+# --------------------------------------------------------------------------
+
+def publish_sns(arn, subject, body, runner):
+    """aws sns publish, as an argument list (no shell). The body goes by file://.
+
+    The body is written to a temp file created with mode 600 and removed in all
+    cases, so it never appears on a command line or in a process listing. The
+    subject is short, ASCII and holds only a severity and a rule name.
+    """
+    m = _ARN_RE.match(arn)
+    if not m:
+        raise ShipError("%s is not a valid SNS topic ARN" % TOPIC_ENV)
+    fd, path = tempfile.mkstemp(prefix="pam-sim-alert-", suffix=".txt")  # mkstemp creates the file 0600
+    try:
+        with os.fdopen(fd, "w", encoding="ascii", errors="replace") as fh:
+            fh.write(body)
+        res = runner([
+            "aws", "sns", "publish", "--region", m.group(1), "--topic-arn", arn,
+            "--subject", subject, "--message", "file://" + path,
+            "--output", "text", "--query", "MessageId",
+        ], timeout=60)
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    if res.returncode != 0:
+        raise ShipError("aws sns publish failed (rc=%s)%s" % (
+            res.returncode, stderr_hint((res.stderr or "").replace(arn, "<topic>"))))
+
+
+def check_gap(events, cp, out):
+    """True/False when the check applies, None when it cannot (no checkpoint or no events)."""
+    if cp is None or not events:
+        return None
+    oldest = min(e.time_ns for e in events)
+    if oldest > cp["last_event_time_ns"]:
+        out.log("possible gap: oldest retrieved event %s is newer than the checkpoint %s "
+                "(%d event(s) retrieved)" % (ns_iso(oldest), ns_iso(cp["last_event_time_ns"]), len(events)))
+        return True
+    return False
+
+
+def deliver_alerts(fresh, state, params, env, runner, out, go, now):
+    """Dedupe, escalate, publish digests. Mutates state; returns EXIT_OK or EXIT_FAIL.
+
+    Hits that fail to publish stay in state["pending"] (newest PENDING_CAP kept)
+    and are retried on the next run. Without a topic ARN the hits are logged
+    and dropped. In a dry run nothing is published and state is not changed.
+    """
+    prune_sent(state, now)
+    pending_keys = {hit_key(h) for h in state["pending"]}
+    fresh = [h for h in fresh if hit_key(h) not in state["sent"] and hit_key(h) not in pending_keys]
+    alert_rules.apply_escalation(fresh, params)
+
+    counts = Counter(h["rule"] for h in fresh)
+    out.log("alert hits: %d new, %d pending%s" % (
+        len(fresh), len(state["pending"]),
+        "".join("; %s=%d" % (r.id, counts[r.id]) for r in alert_rules.RULES if counts[r.id])))
+    for h in fresh[:20]:
+        out.log("alert hit: %s %s %s" % (h["rule"], h["operation"] or "-", h["path"] or "-"))
+    if len(fresh) > 20:
+        out.log("alert hit: +%d more not listed" % (len(fresh) - 20))
+
+    if not go:
+        out.log("dry run: alert hits evaluated, nothing published, alert state untouched")
+        return EXIT_OK
+
+    arn = (env.get(TOPIC_ENV) or "").strip()
+    if not arn:
+        out.log("%s is not set: %d hit(s) logged, nothing published" % (TOPIC_ENV, len(fresh)))
+        state["last_sns_result"] = "not-configured"
+        return EXIT_OK
+
+    todo = list(state["pending"]) + fresh
+    if not todo:
+        return EXIT_OK
+    failed = []
+    sent_ok = 0
+    code = EXIT_OK
+    for digest in alert_rules.build_digests(todo):
+        try:
+            publish_sns(arn, digest.subject, digest.body, runner)
+        except ShipError as exc:
+            out.log("error: alert publish failed for rule %s (%d hit(s) kept pending): %s" % (
+                digest.rule, len(digest.hits), exc))
+            failed.extend(digest.hits)
+            code = EXIT_FAIL
+            continue
+        sent_ok += 1
+        for h in digest.hits:
+            state["sent"][hit_key(h)] = int(now)
+        out.log("alert published: rule %s, %d hit(s)" % (digest.rule, len(digest.hits)))
+    failed.sort(key=lambda h: h["time_ns"])
+    if len(failed) > PENDING_CAP:
+        out.log("warning: %d pending hit(s) over the cap of %d dropped (oldest first)" % (
+            len(failed) - PENDING_CAP, PENDING_CAP))
+        failed = failed[-PENDING_CAP:]
+    state["pending"] = failed
+    state["last_sns_result"] = "failed" if code else "ok"
+    state["last_sns_time"] = iso_seconds(now)
+    return code
+
+
+# --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
 
@@ -481,6 +671,14 @@ def parse_args(argv):
                     help="default <state-dir>/checkpoint.json")
     ap.add_argument("--bucket", default=None,
                     help="override; default is read from the Glue table at run time")
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument("--replay", choices=["-"], default=None, metavar="-",
+                       help="read audit lines from stdin and print per-rule counts and "
+                            "operation/path per hit; no AWS, no state read or written")
+    modes.add_argument("--send-test-alert", action="store_true",
+                       help="publish one labelled test message to the alert topic; no state change")
+    modes.add_argument("--status", action="store_true",
+                       help="print last run, last SNS result, pending count and gap flag (read-only)")
     args = ap.parse_args(argv)
     src = args.source
     if src[0] == "cluster" and len(src) == 1:
@@ -492,14 +690,122 @@ def parse_args(argv):
     return args
 
 
-def run(argv, runner, env, out):
-    args = parse_args(argv)
-    go = env.get("GO") == "1"
+def resolve_paths(args, env):
     state_dir = args.state_dir or env.get("PAM_AUDIT_SHIP_STATE_DIR") or os.path.expanduser(
         "~/.local/state/pam-sim-audit-ship")
-    staging_dir = args.staging_dir or os.path.join(state_dir, "staging")
-    cp_path = args.checkpoint or os.path.join(state_dir, "checkpoint.json")
+    return (
+        state_dir,
+        args.staging_dir or os.path.join(state_dir, "staging"),
+        args.checkpoint or os.path.join(state_dir, "checkpoint.json"),
+        os.path.join(state_dir, "alerts.json"),
+    )
+
+
+def run_replay(env, out, stdin):
+    """Rules over stdin. No runner, no state, no AWS."""
+    events, stats = filter_audit_lines((stdin or sys.stdin).read().splitlines())
+    params, warnings = alert_rules.load_params(env)
+    for w in warnings:
+        out.log("warning: " + w)
+    hits = alert_rules.apply_escalation(
+        alert_rules.evaluate([(e.time_ns, json.loads(e.line)) for e in events], params), params)
+    counts = Counter(h["rule"] for h in hits)
+    out.say("== alert replay (no AWS, no state) ==")
+    out.say("lines read: %d, audit events: %d" % (stats["lines"], stats["kept"]))
+    out.say("hits per rule:")
+    for r in alert_rules.RULES:
+        out.say("  %-24s %-8s %d" % (r.id, r.severity, counts[r.id]))
+    out.say("hits: %d" % len(hits))
+    for h in hits:
+        out.say("  %s %s %s" % (h["rule"], h["operation"] or "-", h["path"] or "-"))
+    return EXIT_OK, {"hits": len(hits)}
+
+
+def run_send_test(env, runner, out):
+    arn = (env.get(TOPIC_ENV) or "").strip()
+    if not arn:
+        raise ShipError("%s is not set; cannot send a test alert" % TOPIC_ENV)
+    publish_sns(arn, TEST_SUBJECT, TEST_BODY, runner)
+    out.log("test alert published (check the mailbox yourself; delivery is not confirmed here)")
+    return EXIT_OK, {}
+
+
+def run_status(cp_path, alerts_path, out):
+    """Read-only: nothing is created, moved or written."""
+    out.say("== audit-ship status ==")
+    try:
+        st = load_alert_state(alerts_path)
+    except ShipError as exc:
+        out.say("alert state: %s" % exc)
+        st = None
+    if st is not None:
+        out.say("last successful run: %s" % (st["last_success_run"] or "never"))
+        out.say("last SNS result: %s%s" % (
+            st["last_sns_result"], " at %s" % st["last_sns_time"] if st["last_sns_time"] else ""))
+        out.say("pending alert hits: %d" % len(st["pending"]))
+        out.say("gap flag (latest run): %s; last gap seen: %s" % (
+            "SET" if st["gap"] else "not set", st["last_gap_at"] or "never"))
+    try:
+        cp = load_checkpoint(cp_path)
+        out.say("checkpoint, last shipped event: %s" % (cp["last_event_time"] if cp else "none yet"))
+    except ShipError as exc:
+        out.say("checkpoint: %s" % exc)
+    return EXIT_OK, {}
+
+
+def alert_phase(new, events, cp, params, state, env, runner, out, go, now):
+    """Evaluate and deliver alerts. Never raises: a failure here must not stop shipping."""
+    try:
+        gap = check_gap(events, cp, out)
+        if gap is not None and go:
+            state["gap"] = gap
+            if gap:
+                state["last_gap_at"] = iso_seconds(now)
+        alert_rules.prune_rotation_writes(state["rotation_writes"], now, params.tz)
+        hits = alert_rules.evaluate([(e.time_ns, json.loads(e.line)) for e in new], params,
+                                    state["rotation_writes"])
+        code = deliver_alerts(hits, state, params, env, runner, out, go, now)
+        return code
+    except Exception as exc:  # type name only, never payloads
+        out.log("error: alert evaluation failed (%s)" % type(exc).__name__)
+        return EXIT_FAIL
+
+
+def save_state_safely(path, state, out):
+    try:
+        save_alert_state(path, state)
+        return EXIT_OK
+    except OSError as exc:
+        out.log("error: could not write alerts.json (%s)" % type(exc).__name__)
+        return EXIT_FAIL
+
+
+def load_state_for_run(alerts_path, go, out):
+    try:
+        return load_alert_state(alerts_path)
+    except ShipError as exc:
+        out.log("warning: %s; starting with empty alert state" % exc)
+        if go:
+            try:
+                os.replace(alerts_path, alerts_path + ".bad")
+            except OSError:
+                pass
+        return new_alert_state()
+
+
+def run(argv, runner, env, out, stdin=None, clock=None):
+    args = parse_args(argv)
+    clock = clock or time.time
+    go = env.get("GO") == "1"
+    state_dir, staging_dir, cp_path, alerts_path = resolve_paths(args, env)
     denylist = env.get("PAM_AUDIT_SHIP_DENYLIST") or os.path.expanduser("~/.config/mig-denylist.txt")
+
+    if args.replay:
+        return run_replay(env, out, stdin)
+    if args.status:
+        return run_status(cp_path, alerts_path, out)
+    if args.send_test_alert:
+        return run_send_test(env, runner, out)
 
     out.log("mode=%s upload=%s" % (args.mode, "yes" if go else "no (dry run)"))
 
@@ -507,10 +813,24 @@ def run(argv, runner, env, out):
     pod_state = None
     read_previous = False
     source_bytes = None
+    alerting = args.mode == "cluster"
+    params, warnings = alert_rules.load_params(env)
+    for w in warnings:
+        out.log("warning: " + w)
+    state = load_state_for_run(alerts_path, go, out) if alerting else None
 
     if args.mode == "cluster":
         cp = load_checkpoint(cp_path)
-        lines, pod_state, read_previous = collect_cluster(args, runner, cp, out)
+        try:
+            lines, pod_state, read_previous = collect_cluster(args, runner, cp, out)
+        except ShipError:
+            if go:  # nothing new to evaluate, but queued alerts can still go out
+                try:
+                    deliver_alerts([], state, params, env, runner, out, go, clock())
+                    save_state_safely(alerts_path, state, out)
+                except Exception as exc:
+                    out.log("error: queued alert retry failed (%s)" % type(exc).__name__)
+            raise
     else:
         try:
             source_bytes = os.stat(args.path).st_size
@@ -518,6 +838,7 @@ def run(argv, runner, env, out):
                 lines = fh.read().splitlines()
         except OSError as exc:
             raise ShipError("cannot read source file (%s)" % type(exc).__name__)
+        out.log("file mode: alert rules are not evaluated")
 
     events, stats = filter_audit_lines(lines)
     dropped = stats["lines"] - stats["kept"]
@@ -542,6 +863,35 @@ def run(argv, runner, env, out):
         out.log("kept-event time range: %s .. %s" % (
             ns_iso(min(e.time_ns for e in events)), ns_iso(max(e.time_ns for e in events))))
 
+    # Alerting first and on its own: an S3 or denylist failure below cannot stop it.
+    alert_code = EXIT_OK
+    if alerting:
+        now = clock()
+        alert_code = alert_phase(new, events, cp, params, state, env, runner, out, go, now)
+        if go:
+            alert_code = alert_code or save_state_safely(alerts_path, state, out)
+
+    # Shipping on its own: an SNS failure above cannot stop it.
+    try:
+        ship_code = ship_phase(args, new, summary, go, cp, cp_path, pod_state, staging_dir,
+                               denylist, runner, out)
+    except ShipError as exc:
+        out.log("error: %s" % exc)
+        ship_code = EXIT_FAIL
+
+    code = ship_code or alert_code
+    if alerting and go:
+        if code == EXIT_OK:
+            state["last_success_run"] = iso_seconds(clock())
+        if save_state_safely(alerts_path, state, out) and code == EXIT_OK:
+            code = EXIT_FAIL
+    if ship_code and alert_code:
+        out.log("error: both shipping and alerting failed in this run")
+    return code, summary
+
+
+def ship_phase(args, new, summary, go, cp, cp_path, pod_state, staging_dir, denylist, runner, out):
+    """The original shipping flow, unchanged apart from being a function. Returns an exit code."""
     if not new:
         # Keep the pod state current so a later run does not re-read --previous.
         if args.mode == "cluster" and go and cp is not None and pod_state != (
@@ -549,7 +899,7 @@ def run(argv, runner, env, out):
             save_checkpoint(cp_path, next_checkpoint(cp, [], pod_state))
         print_summary(out, summary, [], go, None)
         out.log("no new events; nothing written")
-        return EXIT_OK, summary
+        return EXIT_OK
 
     clean_staging(staging_dir)
     batches = stage_batches(new, staging_dir)
@@ -562,11 +912,11 @@ def run(argv, runner, env, out):
     if hits:
         out.log("denylist hits in staged files (entries %s); refusing to upload" % ",".join(
             str(n) for n in sorted(hits)))
-        return EXIT_DENYLIST, summary
+        return EXIT_DENYLIST
 
     if not go:
         out.log("dry run (GO is not 1): no upload, checkpoint untouched")
-        return EXIT_OK, summary
+        return EXIT_OK
 
     bucket = discover_bucket(args, runner)
     upload(batches, bucket, runner, out)
@@ -576,7 +926,7 @@ def run(argv, runner, env, out):
     for b in batches:
         os.remove(b.path)
     out.log("done: %d object(s), %d event(s)" % (len(batches), len(new)))
-    return EXIT_OK, summary
+    return EXIT_OK
 
 
 def print_summary(out, summary, batches, go, scan):
@@ -600,7 +950,7 @@ def print_summary(out, summary, batches, go, scan):
         out.say("12-digit sequences in staged files: %d" % twelve)
 
 
-def main(argv=None, runner=None, env=None, stdout=None, stderr=None):
+def main(argv=None, runner=None, env=None, stdout=None, stderr=None, stdin=None, clock=None):
     out = Out(stdout or sys.stdout, stderr or sys.stderr)
     try:
         code, _ = run(
@@ -608,6 +958,8 @@ def main(argv=None, runner=None, env=None, stdout=None, stderr=None):
             runner or default_runner,
             os.environ if env is None else env,
             out,
+            stdin=stdin,
+            clock=clock,
         )
         return code
     except ShipError as exc:
