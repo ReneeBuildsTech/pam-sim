@@ -1,0 +1,16 @@
+[Unit]
+Description=pam-sim Vault audit log shipper (vault-0 container log to the S3 data lake)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/pam-sim/audit-ship
+# GO=1 turns on the upload and the checkpoint update. Without it the script
+# only stages files and prints a dry-run summary.
+Environment=GO=1
+Environment=KUBECONFIG=%h/.kube/config
+# AWS credentials come from the VM's default AWS CLI profile (no new
+# credential). To pin a profile explicitly, add: Environment=AWS_PROFILE=<name>
+ExecStart=/usr/bin/python3 %h/pam-sim/audit-ship/ship_vault_audit.py --source cluster
+TimeoutStartSec=15min

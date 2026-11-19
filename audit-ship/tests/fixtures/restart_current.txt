@@ -1,0 +1,4 @@
+2031-04-01T09:00:00.000Z [INFO]  core: fake new container start
+{"time":"2031-04-01T09:10:00.000000005Z","type":"request","auth":{"accessor":"hmac-sha256:fakeaccessor","client_token":"hmac-sha256:faketoken","display_name":"fake-user","policies":["default"],"token_type":"service"},"request":{"id":"fake-restart-005","operation":"read","path":"secret/data/fake-app","namespace":{"id":"root"},"remote_address":"203.0.113.10","remote_port":40001}}
+{"@level":"info","@message":"fake json server line","@timestamp":"2031-04-01T09:11:00.000000Z"}
+{"time":"2031-04-01T09:20:00.000000006Z","type":"request","auth":{"accessor":"hmac-sha256:fakeaccessor","client_token":"hmac-sha256:faketoken","display_name":"fake-user","policies":["default"],"token_type":"service"},"request":{"id":"fake-restart-006","operation":"read","path":"secret/data/fake-app","namespace":{"id":"root"},"remote_address":"203.0.113.10","remote_port":40001}}

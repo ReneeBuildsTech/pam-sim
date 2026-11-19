@@ -1,0 +1,10 @@
+[Unit]
+Description=pam-sim Vault audit log shipper, hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

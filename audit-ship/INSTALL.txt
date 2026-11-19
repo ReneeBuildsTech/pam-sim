@@ -1,0 +1,85 @@
+audit-ship install notes (user-level systemd units)
+====================================================
+
+Nothing here has been run for you. Do these steps yourself, in order. The
+Athena table (step 2) is needed before the data is queryable, and step 3 is an
+optional one-time load of an older local audit file. The shipper's cluster mode
+does not depend on either.
+
+0. Prerequisites
+   - kubectl can read the cluster:   kubectl -n pam-sim get pod vault-0
+   - the AWS CLI default profile works:   aws sts get-caller-identity
+   - the unit files are in the repo:   ls ~/pam-sim/audit-ship/systemd/
+
+1. Check that the timer can run while you are logged out (linger)
+       loginctl show-user "$USER" -p Linger
+   If it prints Linger=no, enable it once (needs your sudo password):
+       sudo loginctl enable-linger "$USER"
+   then re-run the show-user command and confirm Linger=yes.
+
+2. Create the Athena table (once)
+   The DDL is aws/athena/vault_audit_logs.sql. It contains the placeholder
+   <BUCKET> twice. Read the bucket from the existing okta table, substitute it,
+   drop the comment header, and run the statement in the workgroup you already
+   use for okta_siem_db:
+       B=$(aws glue get-table --database-name okta_siem_db --name okta_siem_logs \
+             --query 'Table.StorageDescriptor.Location' --output text | sed -E 's#s3://([^/]+)/.*#\1#')
+       DDL=$(sed "s#<BUCKET>#$B#g" ~/pam-sim/aws/athena/vault_audit_logs.sql | grep -v '^--')
+       aws athena start-query-execution --work-group <your-workgroup> \
+             --query-execution-context Database=okta_siem_db --query-string "$DDL"
+   The statement ends in state SUCCEEDED when the table exists; check it with
+       aws glue get-table --database-name okta_siem_db --name vault_audit_logs --query 'Table.Name'
+
+3. Optional: one-time load of an older local audit file
+   The file is only read, never modified. Dry run first, then the real load.
+   File mode does not touch the checkpoint, and running it again writes the same
+   object keys.
+       cd ~/pam-sim/audit-ship
+       python3 ship_vault_audit.py --source file /path/to/vault-audit.log          # dry run, no GO
+       GO=1 python3 ship_vault_audit.py --source file /path/to/vault-audit.log     # real upload
+
+4. One-time first run by hand, then look at the result before enabling the timer
+       cd ~/pam-sim/audit-ship
+       python3 ship_vault_audit.py --source cluster          # dry run, no GO
+       GO=1 python3 ship_vault_audit.py --source cluster     # real upload
+
+5. Install the units
+       mkdir -p ~/.config/systemd/user
+       cp ~/pam-sim/audit-ship/systemd/pam-sim-audit-ship.service ~/.config/systemd/user/
+       cp ~/pam-sim/audit-ship/systemd/pam-sim-audit-ship.timer   ~/.config/systemd/user/
+       systemctl --user daemon-reload
+
+6. Enable and start the timer
+       systemctl --user enable --now pam-sim-audit-ship.timer
+
+7. Verify
+       systemctl --user list-timers pam-sim-audit-ship.timer
+       systemctl --user start pam-sim-audit-ship.service      # optional immediate run
+       journalctl --user -u pam-sim-audit-ship.service -n 30 --no-pager   # prints nothing if the journal is volatile; see note 3
+
+Uninstall
+       systemctl --user disable --now pam-sim-audit-ship.timer
+       rm ~/.config/systemd/user/pam-sim-audit-ship.service ~/.config/systemd/user/pam-sim-audit-ship.timer
+       systemctl --user daemon-reload
+
+Files the shipper keeps (safe to inspect, not to hand-edit)
+       ~/.local/state/pam-sim-audit-ship/checkpoint.json   last shipped event time, tie hashes, pod state
+       ~/.local/state/pam-sim-audit-ship/staging/          staged files; emptied after a successful upload
+
+If a run exits non-zero: exit 1 is a failure (kubectl, aws, checkpoint), exit 2
+means the denylist scan hit and nothing was uploaded. The log lines on stderr
+(journalctl) contain counts and entry numbers only, never event text.
+
+Notes
+  1. The service unit sets KUBECONFIG=%h/.kube/config. The kubectl on this host
+     is the k3s one; without KUBECONFIG it falls back to /etc/rancher/k3s/k3s.yaml,
+     which only root can read, so a user service fails with "permission denied".
+     A readable kubeconfig at ~/.kube/config is required.
+  2. systemd-analyze --user verify appears to replace the user manager's private
+     socket on the build host. After that, systemctl --user fails with "Connection
+     refused" until the manager re-executes. Recovery without restarting any user
+     services:
+         busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager Reexecute
+  3. If the journal is volatile, journalctl --user shows nothing. Read the unit's
+     logs with:
+         sudo journalctl _SYSTEMD_USER_UNIT=pam-sim-audit-ship.service -n 30 --no-pager

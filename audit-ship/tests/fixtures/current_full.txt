@@ -1,0 +1,12 @@
+2031-03-14T10:00:00.000Z [INFO]  core: fake server started
+{"@level":"info","@message":"fake json server line","@timestamp":"2031-03-14T10:00:01.000000Z"}
+{"time":"2031-03-14T23:59:58.100000000Z","type":"request","auth":{"accessor":"hmac-sha256:fakeaccessor","client_token":"hmac-sha256:faketoken","display_name":"fake-user","policies":["default"],"token_type":"service"},"request":{"id":"fake-req-001","operation":"read","path":"secret/data/fake-app","namespace":{"id":"root"},"remote_address":"203.0.113.10","remote_port":40001}}
+{"time":"2031-03-14T23:59:58.200000000Z","type":"response","auth":{"accessor":"hmac-sha256:fakeaccessor","display_name":"fake-user","policies":["default"],"token_type":"service"},"request":{"id":"fake-req-001","operation":"read","path":"secret/data/fake-app","namespace":{"id":"root"},"remote_address":"203.0.113.10","remote_port":40001},"response":{"mount_type":"kv","mount_point":"secret/"}}
+{"time":"2031-03-14T23:59:59.000000000Z","type":"request","request":{"id":"fake-req-002"
+2031-03-14T23:59:59.500Z [INFO]  core: fake plain line after malformed
+{"type":"other","time":"2031-03-15T00:00:00.000000000Z","note":"json but not audit"}
+{"type":"request","time":"2031-03-15T00:00:00.100000000Z"}
+{"time":"2031-03-15T00:00:01.500000000Z","type":"request","auth":{"accessor":"hmac-sha256:fakeaccessor","client_token":"hmac-sha256:faketoken","display_name":"fake-user","policies":["default"],"token_type":"service"},"request":{"id":"fake-req-003","operation":"update","path":"secret/data/fake-app","namespace":{"id":"root"},"remote_address":"203.0.113.10","remote_port":40001}}
+{"time":"2031-03-15T00:00:02.000000000Z","type":"response","auth":{"accessor":"hmac-sha256:fakeaccessor","display_name":"fake-user","policies":["default"],"token_type":"service"},"request":{"id":"fake-req-003","operation":"read","path":"secret/data/fake-app-tie-a","namespace":{"id":"root"},"remote_address":"203.0.113.10","remote_port":40001},"response":{"mount_type":"kv","mount_point":"secret/"}}
+{"time":"2031-03-15T00:00:02.000000000Z","type":"request","auth":{"accessor":"hmac-sha256:fakeaccessor","client_token":"hmac-sha256:faketoken","display_name":"fake-user","policies":["default"],"token_type":"service"},"request":{"id":"fake-req-004","operation":"read","path":"secret/data/fake-app-tie-b","namespace":{"id":"root"},"remote_address":"203.0.113.10","remote_port":40001}}
+{"time":"2031-03-15T00:00:03.25Z","type":"response","auth":{"accessor":"hmac-sha256:fakeaccessor2","token_type":"service"},"response":{"mount_type":"approle"}}
