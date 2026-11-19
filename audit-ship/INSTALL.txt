@@ -77,7 +77,7 @@ covered by synthetic fixtures in audit-ship/tests/.
   policy-change            HIGH      write or delete on sys/policies/acl/*, sys/policy/*, sys/auth/*,
                                      sys/mounts/*, auth/*/role/*, auth/*/config (outcome in the message:
                                      applied, denied or unknown)
-  auth-failure             MEDIUM    a failed auth/*/login (HIGH at 5 or more in one run)
+  auth-failure             MEDIUM    a login response that carries an error (HIGH at 5 or more in one run)
   rotation-wrong-identity  HIGH      write or delete on pam/data|metadata/linux/svc-deploy by a token
                                      without the rotation policy
   rotation-extra-run       MEDIUM    a second update/create of pam/data/linux/svc-deploy by the rotation
@@ -85,6 +85,9 @@ covered by synthetic fixtures in audit-ship/tests/.
   audit-or-seal-change     CRITICAL  write on sys/audit/*, sys/seal, sys/step-down
   credential-read          MEDIUM    read of pam/data/linux/svc-deploy by a token without the
                                      rotation policy
+
+auth-failure note: Vault records a failed login's error under response.data.error as a
+hash, so the rule detects that an error is present, not its text.
 
 credential-read note: the README's own demo command, `vault kv get -mount=pam
 linux/svc-deploy`, run with an admin token, triggers this rule. That is expected.
@@ -164,17 +167,19 @@ Do these yourself after step C. Nothing here has been run for you.
    succeeds; it cannot tell you the mail was delivered.
 
 2. Denied request (denied-request). Keep the port-forward from k8s/README.md
-   running (kubectl port-forward svc/vault 8200:8200 -n pam-sim) and use the
-   VAULT_ADDR and VAULT_CACERT you use for the k3s build. Make one unauthenticated
-   read of a sys/ path (curl sends no token; the vault CLI might pick one up from
-   ~/.vault-token):
+   running (kubectl port-forward svc/vault 8200:8200 -n pam-sim). For the k3s build
+   VAULT_CACERT must be k8s/vault/certs/ca.crt (made by k8s/vault/generate-certs.sh);
+   the host build's CA fails verification. VAULT_ADDR is https://127.0.0.1:8200.
+   Make one unauthenticated read of a sys/ path (curl sends no token; the vault CLI
+   might pick one up from ~/.vault-token):
        curl --cacert "$VAULT_CACERT" "$VAULT_ADDR/v1/sys/policies/acl/default"
    The answer is "permission denied". Then run the service by hand:
        systemctl --user start pam-sim-audit-ship.service
    and confirm a mail with the subject "[PAM-SIM VAULT] MEDIUM - denied-request".
 
 3. Failed login (auth-failure). One login attempt with bogus credentials against
-   an auth/*/login path:
+   an auth/*/login path, with the same VAULT_ADDR and VAULT_CACERT
+   (k8s/vault/certs/ca.crt) as step 2:
        curl --cacert "$VAULT_CACERT" -X PUT \
          -d '{"role":"no-such-role","jwt":"not-a-real-token"}' \
          "$VAULT_ADDR/v1/auth/kubernetes/login"
@@ -186,7 +191,8 @@ Do these yourself after step C. Nothing here has been run for you.
        python3 ~/pam-sim/audit-ship/ship_vault_audit.py --status
    It prints the last successful run, the last SNS result, the number of pending
    hits and the gap flag. After steps 2 and 3 expect "last SNS result: ok" and
-   "pending alert hits: 0".
+   "pending alert hits: 0". "last SNS result" changes only when a run publishes or
+   finds no topic; a run with no hits leaves the previous value.
 
 If a mail does not arrive: run --status (a "failed" result and pending hits mean
 the publish call failed; look at the journal for the first line of the aws error),

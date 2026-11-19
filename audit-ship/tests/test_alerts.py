@@ -28,6 +28,7 @@ ALERT_FIX = os.path.join(HERE, "fixtures", "alerts")
 ARN = "arn:aws:sns:us-east-1:" + "0" * 12 + ":fake-alert-topic"
 NOW = 1_900_000_000  # fixed clock for the runs below
 DENIED = "1 error occurred:\n\t* permission denied\n\n"
+BACKEND_HASH = "hmac-sha256:" + "0" * 64   # clearly fake stand-in for Vault's hashed backend error
 
 
 def alert_fixture(name):
@@ -50,7 +51,7 @@ def hits_for(text, **env):
     return ar.apply_escalation(ar.evaluate(parsed(text), params(**env)), params(**env))
 
 
-def audit_line(rid, t, op, path, policies=("default",), kind="request", error=None):
+def audit_line(rid, t, op, path, policies=("default",), kind="request", error=None, backend_error=None):
     obj = {
         "time": t, "type": kind,
         "auth": {"accessor": "hmac-sha256:fakeaccessor-x", "client_token": "hmac-sha256:faketoken-x",
@@ -59,6 +60,8 @@ def audit_line(rid, t, op, path, policies=("default",), kind="request", error=No
     }
     if error:
         obj["error"] = error
+    if backend_error:  # the shape of a backend failure: only response.data.error, hashed
+        obj["response"] = {"data": {"error": backend_error}}
     return json.dumps(obj, separators=(",", ":")) + "\n"
 
 
@@ -162,6 +165,50 @@ class TableConsistencyTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr.decode())
 
 
+class EventErrorTests(unittest.TestCase):
+    def test_core_error_is_top_level_plain_text(self):
+        self.assertEqual(ar.event_error({"error": DENIED, "response": {"mount_type": "kv"}}),
+                         ("core", "1 error occurred: * permission denied"))
+
+    def test_backend_error_is_response_data_error_and_its_text_is_never_returned(self):
+        kind, text = ar.event_error({"type": "response", "response": {"data": {"error": BACKEND_HASH}}})
+        self.assertEqual((kind, text), ("backend", ""))
+        self.assertNotIn("hmac", repr((kind, text)))
+
+    def test_backend_error_counts_with_any_value(self):
+        for value in ("", None, 0, BACKEND_HASH):
+            with self.subTest(value=value):
+                self.assertEqual(ar.event_error({"response": {"data": {"error": value}}})[0], "backend")
+
+    def test_no_error_anywhere_is_none(self):
+        for obj in ({}, {"type": "response"}, {"response": {"mount_type": "kv"}},
+                    {"response": {"data": {"other": 1}}}, {"response": {"auth": {"policies": ["default"]}}},
+                    {"error": ""}, {"error": None}):
+            with self.subTest(obj=obj):
+                self.assertEqual(ar.event_error(obj), (None, ""))
+
+    def test_odd_shapes_do_not_raise(self):
+        for obj in ({"response": None}, {"response": "text"}, {"response": {"data": None}},
+                    {"response": {"data": "text"}}, {"response": {"data": ["error"]}}):
+            with self.subTest(obj=obj):
+                self.assertEqual(ar.event_error(obj), (None, ""))
+
+    def test_core_wins_when_both_are_present(self):
+        # a denied read carries the plain text on top and a hashed copy under response.data
+        obj = {"error": DENIED, "response": {"data": {"error": BACKEND_HASH}}}
+        self.assertEqual(ar.event_error(obj)[0], "core")
+        self.assertIn("permission denied", ar.event_error(obj)[1])
+
+    def test_normalize_keeps_error_text_core_only(self):
+        backend = ar.normalize(json.loads(audit_line("n-1", "2031-06-01T10:00:00.000000000Z", "update",
+                                                     "auth/kubernetes/login", kind="response",
+                                                     backend_error=BACKEND_HASH)), 1)
+        self.assertEqual((backend["error_kind"], backend["error"]), ("backend", ""))
+        core = ar.normalize(json.loads(alert_line_denied_login()), 1)
+        self.assertEqual(core["error_kind"], "core")
+        self.assertIn("permission denied", core["error"])
+
+
 class RuleFixtureTests(unittest.TestCase):
     def test_positive_fixtures_hit_and_negative_fixtures_do_not(self):
         for rule in ar.RULES:
@@ -180,6 +227,65 @@ class RuleFixtureTests(unittest.TestCase):
         rules = {h["rule"] for h in hits_for(text)}
         self.assertEqual(rules, {"auth-failure"})
 
+    def test_auth_failure_fires_on_both_error_shapes(self):
+        text = alert_fixture("auth-failure.positive.jsonl")
+        got = {h["request_id"] for h in hits_for(text) if h["rule"] == "auth-failure"}
+        self.assertEqual(got, {"pos-af-1", "pos-af-2", "pos-af-3"})
+        kinds = {obj["request"]["id"]: ar.event_error(obj)[0] for _t, obj in parsed(text) if obj["type"] == "response"}
+        self.assertEqual(kinds, {"pos-af-1": "core", "pos-af-2": "core", "pos-af-3": "backend"})
+
+    def test_backend_shaped_failed_login_matches_the_real_event_shape(self):
+        events = [obj for _t, obj in parsed(alert_fixture("auth-failure.positive.jsonl"))
+                  if obj["request"]["id"] == "pos-af-3"]
+        request, response = events
+        self.assertEqual((request["type"], response["type"]), ("request", "response"))
+        self.assertEqual(sorted(response), ["auth", "request", "response", "time", "type"])
+        self.assertNotIn("error", request)
+        self.assertNotIn("error", response)
+        self.assertEqual(response["response"]["data"]["error"], BACKEND_HASH)
+
+    def test_auth_failure_does_not_fire_on_a_successful_login(self):
+        text = alert_fixture("auth-failure.negative.jsonl")
+        success = [obj for _t, obj in parsed(text) if obj["request"]["id"] == "neg-af-4"]
+        self.assertTrue(success[-1]["response"]["auth"])           # the fixture really is a success
+        self.assertEqual(ar.event_error(success[-1]), (None, ""))
+        self.assertNotIn("neg-af-4", {h["request_id"] for h in hits_for(text)})
+
+    def test_auth_failure_ignores_a_backend_error_off_the_login_path_and_on_request_lines(self):
+        text = audit_line("b-1", "2031-06-01T10:00:00.000000000Z", "read", "secret/data/fake-app",
+                          kind="response", backend_error=BACKEND_HASH)
+        text += audit_line("b-2", "2031-06-01T10:00:01.000000000Z", "update", "auth/kubernetes/login",
+                           kind="request", backend_error=BACKEND_HASH)
+        self.assertEqual([h for h in hits_for(text) if h["rule"] == "auth-failure"], [])
+
+    def test_denied_request_does_not_fire_on_a_failed_login_of_either_shape(self):
+        for name in ("auth-failure.positive.jsonl",):
+            rules = {h["rule"] for h in hits_for(alert_fixture(name))}
+            self.assertEqual(rules, {"auth-failure"})
+        both = (audit_line("lg-1", "2031-06-01T10:00:00.000000000Z", "update", "auth/approle/login",
+                           policies=(), kind="response", error=DENIED, backend_error=BACKEND_HASH))
+        self.assertEqual({h["rule"] for h in hits_for(both)}, {"auth-failure"})
+
+    def test_denied_request_still_fires_on_a_denied_read_that_also_carries_a_hashed_copy(self):
+        text = audit_line("dr-x", "2031-06-01T10:00:00.000000000Z", "read", "sys/policies/acl/default",
+                          policies=(), kind="response", error=DENIED, backend_error=BACKEND_HASH)
+        self.assertEqual({h["rule"] for h in hits_for(text)}, {"denied-request"})
+
+    def test_denied_request_ignores_a_backend_error(self):
+        # hashed text cannot say "permission denied", so it must not raise denied-request
+        text = audit_line("dr-y", "2031-06-01T10:00:00.000000000Z", "read", "secret/data/fake-app",
+                          kind="response", backend_error=BACKEND_HASH)
+        self.assertEqual(hits_for(text), [])
+
+    def test_policy_change_outcome_for_a_backend_error_is_unknown(self):
+        write = lambda rid, **kw: audit_line(rid, "2031-06-01T10:00:00.000000000Z", "update",
+                                             "sys/policies/acl/fake-policy", kind="response", **kw)
+        text = write("po-1", backend_error=BACKEND_HASH) + write("po-2", error=DENIED, backend_error=BACKEND_HASH)
+        by_id = {h["request_id"]: h for h in hits_for(text) if h["rule"] == "policy-change"}
+        self.assertEqual(by_id["po-1"]["outcome"], "unknown")   # not applied: the hashed error cannot be read
+        self.assertEqual(by_id["po-1"]["error"], "")            # and its hash never becomes message text
+        self.assertEqual(by_id["po-2"]["outcome"], "denied")    # a core error takes precedence
+
     def test_policy_change_outcome_is_applied_denied_or_unknown(self):
         by_id = {h["request_id"]: h for h in hits_for(alert_fixture("policy-change.positive.jsonl"))
                  if h["rule"] == "policy-change"}
@@ -197,6 +303,22 @@ class RuleFixtureTests(unittest.TestCase):
         self.assertEqual({h["severity"] for h in hits_for(failures(4))}, {"MEDIUM"})
         self.assertEqual({h["severity"] for h in hits_for(failures(5))}, {"HIGH"})
         self.assertEqual({h["severity"] for h in hits_for(failures(2), PAM_SIM_ALERT_AUTHFAIL_HIGH_AT="2")}, {"HIGH"})
+
+    def test_auth_failure_threshold_counts_both_shapes_together(self):
+        def mixed(n_core, n_backend):
+            lines = []
+            for i in range(n_core):
+                lines.append(audit_line("c-%d" % i, "2031-06-01T10:00:%02d.000000000Z" % i, "update",
+                                        "auth/approle/login", policies=(), kind="response", error="invalid secret id"))
+            for i in range(n_backend):
+                lines.append(audit_line("b-%d" % i, "2031-06-01T10:01:%02d.000000000Z" % i, "update",
+                                        "auth/kubernetes/login", policies=(), kind="response",
+                                        backend_error=BACKEND_HASH))
+            return "".join(lines)
+        self.assertEqual({h["severity"] for h in hits_for(mixed(2, 2))}, {"MEDIUM"})   # 4 in all
+        self.assertEqual({h["severity"] for h in hits_for(mixed(2, 3))}, {"HIGH"})     # 5 in all
+        self.assertEqual({h["severity"] for h in hits_for(mixed(0, 5))}, {"HIGH"})
+        self.assertEqual({h["severity"] for h in hits_for(mixed(5, 0))}, {"HIGH"})
 
     def test_rotation_policy_and_zone_come_from_the_environment(self):
         # 23:30 and 01:30 New York time (EDT): two different local days, one UTC day
@@ -414,6 +536,31 @@ class DigestTests(unittest.TestCase):
         self.assertIn("Count: 13", digest.body)
         self.assertIn("+3 more", digest.body)
         self.assertEqual(len(digest.hits), 13)  # all 13 are marked sent, not just the 10 shown
+
+    def test_a_failed_login_pair_is_one_entry_and_the_backend_hash_stays_out_of_the_message(self):
+        (digest,) = self.digests(alert_fixture("auth-failure.positive.jsonl"))
+        self.assertEqual(digest.rule, "auth-failure")
+        self.assertIn("Count: 3", digest.body)                 # three request ids, six audit lines
+        self.assertEqual(len([ln for ln in digest.body.splitlines() if ln[:1].isdigit()]), 3)
+        self.assertEqual(len(digest.hits), 3)
+        pos3 = [ln for ln in digest.body.splitlines() if "request_id=pos-af-3" in ln]
+        self.assertEqual(len(pos3), 1)
+        self.assertIn("error= |", pos3[0])                     # no error text for a backend error
+        for banned in ("hmac", "0" * 16):
+            self.assertNotIn(banned, digest.body)
+        self.assertEqual(digest.subject, "[PAM-SIM VAULT] MEDIUM - auth-failure")
+
+    def test_backend_shaped_failures_keep_the_ten_entry_cap(self):
+        text = "".join(audit_line("bf-%02d" % i, "2031-06-01T12:00:%02d.000000000Z" % i, "update",
+                                  "auth/kubernetes/login", policies=(), kind="response",
+                                  backend_error=BACKEND_HASH) for i in range(12))
+        (digest,) = self.digests(text)
+        self.assertEqual(len([ln for ln in digest.body.splitlines() if ln[:1].isdigit()]), 10)
+        self.assertIn("Count: 12", digest.body)
+        self.assertIn("+2 more", digest.body)
+        self.assertEqual(digest.severity, "HIGH")              # 12 >= the threshold of 5
+        self.assertEqual(digest.subject, "[PAM-SIM VAULT] HIGH - auth-failure")
+        self.assertNotIn("hmac", digest.body)
 
     def test_body_has_only_whitelisted_fields(self):
         body = "".join(d.body for d in self.digests())
@@ -782,6 +929,17 @@ class ModeTests(unittest.TestCase):
         self.assertIn("root-token-use update pam/data/linux/svc-deploy", out)
         for hidden in ("grp-1", "fake-root-user", "fake-admin", "203.0.113", "fakeaccessor", "faketoken"):
             self.assertNotIn(hidden, out + err)
+
+    def test_replay_of_a_backend_shaped_failed_login_counts_it_with_no_aws_and_no_state(self):
+        h = AlertHarness(self)
+        text = alert_fixture("auth-failure.positive.jsonl")
+        code, out, err = self.run_main(h, ["--replay", "-", "--state-dir", h.state_dir], stdin_text=text)
+        self.assertEqual(code, 0)
+        self.assertEqual(h.calls, [])
+        self.assertFalse(os.path.exists(h.state_dir))
+        self.assertRegex(out, r"auth-failure\s+MEDIUM\s+3")
+        self.assertRegex(out, r"denied-request\s+MEDIUM\s+0")
+        self.assertNotIn("hmac", out + err)
 
     def test_replay_keeps_the_rotation_day_count_in_memory_only(self):
         h = AlertHarness(self)

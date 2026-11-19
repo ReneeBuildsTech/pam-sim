@@ -10,8 +10,14 @@ logic (error matching, policy checks, the extra-run day count, the escalation
 count) are in PREDICATES and take the parsed event plus the Params.
 
 Event fields are read from the Vault audit format: request.operation,
-request.path, request.id, request.remote_address, top-level error, and
-auth.policies / auth.token_policies / auth.display_name.
+request.path, request.id, request.remote_address, top-level error,
+response.data.error, and auth.policies / auth.token_policies / auth.display_name.
+
+Vault records an error in one of two places. A core-level failure (such as
+permission denied) puts it at the top level of the event, in plain text. A
+backend-level failure (such as a login with an unknown role) puts it only at
+response.data.error, and Vault hashes that string (hmac-sha256:...), so its
+text cannot be matched. event_error() reports which of the two an event has.
 """
 
 import datetime
@@ -126,11 +132,35 @@ def fmt_time(ns):
     return "%s.%09dZ" % (dt.strftime("%Y-%m-%dT%H:%M:%S"), nanos)
 
 
+ERROR_CORE = "core"        # top-level "error", plain text
+ERROR_BACKEND = "backend"  # response.data.error, hashed: present, text unusable
+
+
+def event_error(obj):
+    """What error, if any, a raw audit event carries: (kind, text).
+
+    ("core", cleaned text)  a non-empty top-level "error". If the event also has
+                            response.data.error, the top-level one wins.
+    ("backend", "")         a response.data.error key (any value) and no
+                            top-level error. The text is always "": it is a hash,
+                            so it is never read, matched or put in a message.
+    (None, "")              no error.
+    """
+    err = obj.get("error")
+    if err:
+        return ERROR_CORE, _clean(err)
+    response = obj.get("response")
+    data = response.get("data") if isinstance(response, dict) else None
+    if isinstance(data, dict) and "error" in data:
+        return ERROR_BACKEND, ""
+    return None, ""
+
+
 def normalize(obj, time_ns):
     """Flatten one audit event to the few fields the rules and messages use."""
     req = obj.get("request") if isinstance(obj.get("request"), dict) else {}
     auth = obj.get("auth") if isinstance(obj.get("auth"), dict) else {}
-    err = obj.get("error")
+    error_kind, error_text = event_error(obj)
     path = str(req.get("path") or "").lstrip("/")
     op = str(req.get("operation") or "").lower()
     rid = req.get("id")
@@ -142,7 +172,8 @@ def normalize(obj, time_ns):
         "request_id": rid if isinstance(rid, str) and rid else "noid:%d:%s:%s" % (time_ns, op, path),
         "display_name": _clean(auth.get("display_name") or "", 100),
         "policies": sorted(set(_str_list(auth.get("policies")) + _str_list(auth.get("token_policies")))),
-        "error": _clean(err) if err else "",
+        "error": error_text,        # plain text, core errors only; "" for a backend error
+        "error_kind": error_kind,   # ERROR_CORE, ERROR_BACKEND or None
         "remote_address": _clean(req.get("remote_address") or "", 64),
     }
 
@@ -216,7 +247,10 @@ def _policy_change(ev, params):
 
 def _auth_failure(ev, params):
     # Base severity only; the run-level escalation is apply_escalation().
-    return path_matches("auth-failure", ev["path"]) and bool(ev["error"])
+    # A failed login carries an error of either kind: a backend failure (unknown
+    # role, bad credentials) is recorded as a hash under response.data.error, so
+    # only its presence is checked, never its text.
+    return path_matches("auth-failure", ev["path"]) and ev["error_kind"] in (ERROR_CORE, ERROR_BACKEND)
 
 
 def _rotation_wrong_identity(ev, params):
@@ -265,12 +299,18 @@ def _outcome(response):
     """applied, denied or unknown, from the paired response (None if not in the batch).
 
     Any error other than permission denied is "unknown": the change is not
-    confirmed applied, and the error text is shown separately.
+    confirmed applied, and the error text is shown separately. A backend error
+    (response.data.error only) is hashed, so it cannot be told from a denial:
+    it returns "unknown", never "applied". A core error is "denied" when its
+    text says permission denied, otherwise "unknown".
     """
     if response is None:
         return "unknown"
-    if not response["error"]:
+    kind = response["error_kind"]
+    if kind is None:
         return "applied"
+    if kind == ERROR_BACKEND:
+        return "unknown"
     return "denied" if _permission_denied(response) else "unknown"
 
 

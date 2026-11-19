@@ -290,7 +290,7 @@ In cluster mode, the same hourly run also checks the events that are new since t
 | denied-request | MEDIUM | A "permission denied" response, except on login paths |
 | root-token-use | CRITICAL | The root policy on the token, or a `sys/generate-root` path |
 | policy-change | HIGH | Write or delete on ACL policies, auth methods, mounts, auth roles or auth config (the message says applied, denied or unknown) |
-| auth-failure | MEDIUM, HIGH at 5 or more in one run | A failed login on an `auth/*/login` path |
+| auth-failure | MEDIUM, HIGH at 5 or more in one run | A login response that carries an error |
 | rotation-wrong-identity | HIGH | Write or delete on `svc-deploy`'s data or metadata path by a token without the rotation policy |
 | rotation-extra-run | MEDIUM | A second rotation write to `svc-deploy`'s data path on the same local day (America/New_York); the first write of a day never alerts |
 | audit-or-seal-change | CRITICAL | Write on `sys/audit/*`, `sys/seal` or `sys/step-down` |
@@ -299,8 +299,8 @@ In cluster mode, the same hourly run also checks the events that are new since t
 The rotation rule catches an extra rotation in a local day. It does not detect a late or missed rotation; a lake-side heartbeat is planned for that.
 
 **What I checked**
-- 95 unit tests in `audit-ship/tests/`: the 28 shipper tests plus tests for the alert rules, with a positive and a negative synthetic fixture for every rule.
-- Replaying the live container log through the rules gave no hits. I haven't seen any of the rules fire on live traffic.
+- 114 unit tests in `audit-ship/tests/`: the 28 shipper tests plus tests for the alert rules, with a positive and a negative synthetic fixture for every rule.
+- Replaying the live container log through the rules gave the expected hits. On 2026-11-19 a deliberate unauthenticated read of a `sys/` path produced a published denied-request digest.
 - A second run right after the first shipped nothing new and wrote nothing.
 - After loading, Athena's per-day event counts matched what the shipper reported: 139 events from a one-time load of the June-July host-build log, and 42 from the cluster between 2026-11-14 and 2026-11-18.
 
