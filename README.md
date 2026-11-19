@@ -33,7 +33,7 @@ I built this to learn how the pieces of a PAM tool fit together, using open-sour
 - Wrapped secret interception — `secret_id` wrapped with 120-second TTL; unwrap window too short for intercept-and-replay
 - Audit trail tampering — SHA-256 checksum mismatch on `rotation.hash` is a tamper indicator; Vault audit device logs every API call. `rotation.hash` sits beside `rotation.log` on the same host, so someone with write access to both can change both.
 
-**Detection boundary:** pam-sim detects and prevents unauthorized credential access at the Vault API layer. It does not integrate with a SIEM for real-time alerting — audit logs are local. Cross-platform correlation with Okta and CloudTrail events is available via the shared data lake in later platform projects.
+**Detection boundary:** pam-sim enforces access at the Vault API layer (AppRole, scoped policies) and logs it; it doesn't alert in real time. The original host build keeps its audit logs local. In the k3s build, Vault's audit events are shipped hourly to the shared S3 data lake and are queryable in Athena. Nothing alerts on them yet, and I haven't run a join against the Okta or CloudTrail data.
 
 **Out of scope:** Network-layer intrusion detection, lateral movement beyond the RHEL 10 host, and Vault HA failover (documented in Known Limitations).
 
@@ -241,7 +241,7 @@ Hardening Profile Summary: Passed: 12 | Failed: 0
 | Flask dashboard TLS | Self-signed cert on `:5000` — browser warning | Nginx reverse proxy with ECDHE-ECDSA-AES256-GCM-SHA384 cipher suite and HSTS headers |
 | Ansible playbooks | Ad-hoc `uri` task pattern | Refactor to `community.hashicorp` collections; modular reusable roles |
 | Session proxy | `script` utility — text stream capture | CyberArk PSM equivalent: protocol-aware recording with video replay and OCR search |
-| No SIEM integration | Audit logs are local only | Ship `vault-audit.log` and rotation logs to shared S3 data lake (okta-aws-siem-stage2) via Filebeat or Lambda |
+| SIEM integration | Host build: audit logs stay local. k3s build: Vault audit events ship hourly to the shared S3 data lake (from 2026-11-14) and are queryable in Athena. I loaded the June-July host-build log once. Nothing alerts on the events, and rotation, Ansible and session logs aren't shipped | Real-time alerting on the audit stream (scheduled Athena queries or an EventBridge rule); ship the other three log sources |
 | Audit-log integrity | `rotation.hash` is stored beside `rotation.log` on the same host, so someone with write access to both can change both | Ship `rotation.log` and `rotation.hash` off-host to storage the rotation account can't modify |
 
 ---
@@ -277,12 +277,31 @@ equivalent to the "Session proxy" row above.
 
 ---
 
+## Audit-log shipping to the data lake (k3s build)
+
+`audit-ship/ship_vault_audit.py` reads the Vault pod's audit log (`kubectl logs`, namespace `pam-sim`) and writes the audit events to the shared S3 bucket under `source=pam-sim/`, one file per UTC day. A systemd user timer runs it hourly on the VM. If the pod has restarted, it also reads the previous container log. A checkpoint file records the last event shipped, and each object's key is built from the first and last event times in it, so a rerun writes the same objects instead of duplicates. Before anything uploads, it scans the batch for values on a denylist and for 12-digit numbers; a hit stops the run with nothing written. The Athena table is `vault_audit_logs`, in the same database as the Okta logs, defined in [`aws/athena/vault_audit_logs.sql`](aws/athena/vault_audit_logs.sql). [`audit-ship/INSTALL.txt`](audit-ship/INSTALL.txt) has the setup steps.
+
+**What I checked**
+- 28 unit tests in `audit-ship/tests/`.
+- A second run right after the first shipped nothing new and wrote nothing.
+- After loading, Athena's per-day event counts matched what the shipper reported: 139 events from a one-time load of the June-July host-build log, and 42 from the cluster between 2026-11-14 and 2026-11-18.
+
+**What it doesn't do**
+- Nothing alerts on these events.
+- I haven't written a join to the Okta or CloudTrail data.
+- k3s events before 2026-11-14 aren't in the lake. Nothing shipped them, and container logs keep about 4 days.
+- The VM runs on my laptop, so downtime leaves gaps once events age out of the container log.
+- An event that arrives with a time earlier than the checkpoint is skipped.
+- Only the Vault audit log is shipped, not rotation, Ansible or session logs.
+
+---
+
 ## AI Security Forward-Link
 
-pam-sim generates four independent audit log streams: Vault API events, rotation history, Ansible execution logs, and privileged session captures. In a future iteration, these feed an **AI-assisted privileged access anomaly detection layer** that:
-- Builds a **baseline of expected rotation cadence and session patterns** per service account — flagging deviations as anomaly scores
-- Enables **SIEM integration** by shipping `vault-audit.log` to the shared S3 data lake (okta-aws-siem-stage2), making privileged credential access events correlatable with Okta auth failures and IAM escalation paths via Athena
-- Produces **labeled privileged session data** (normal rotation vs. emergency access vs. anomalous extraction attempt) as training input for a privileged access abuse classifier
+pam-sim generates four independent audit log streams: Vault API events, rotation history, Ansible execution logs, and privileged session captures. The k3s build already ships the Vault events to the shared data lake, and [okta-aws-siem-stage2](https://github.com/ReneeBuildsTech/okta-aws-siem-stage2) and [iam-auditor-ai](https://github.com/ReneeBuildsTech/iam-auditor-ai) are built and sit beside them. What isn't built is an **AI-assisted privileged access anomaly detection layer**, which would:
+- Build a **baseline of expected rotation cadence and session patterns** per service account, flagging deviations as anomaly scores
+- Correlate privileged credential access events with Okta auth failures and IAM escalation paths via Athena; no cross-source query is written yet
+- Produce **labeled privileged session data** (normal rotation vs. emergency access vs. anomalous extraction attempt) as training input for a privileged access abuse classifier
 
 *Platform trajectory: GRC Engineering → Cloud Security Engineering → AI Security Engineering*
 
@@ -358,6 +377,8 @@ pam-sim/
 │   └── vault.hcl.example               # Vault listener config template — vault.hcl is generated at first run (gitignored, path is machine-specific)
 ├── k8s/                                 # Waves 1 and 2 — Vault on k3s with Agent Injector, Prometheus, Grafana and the rotation CronJob (live; see k8s/README.md)
 ├── aws/kms-vault-unseal/                # KMS key creation script for Vault auto-unseal; see k8s/README.md
+├── aws/athena/                          # vault_audit_logs.sql — Athena table over the shipped Vault audit events
+├── audit-ship/                          # ship_vault_audit.py, systemd service and timer, INSTALL.txt, tests (k3s build)
 ├── web/
 │   ├── app.py                          # Flask audit dashboard
 │   └── templates/
@@ -395,7 +416,7 @@ pam-sim/
 | Project | Repo | Relationship |
 |---|---|---|
 | keycloak-iam-lab | [ReneeBuildsTech/keycloak-iam-lab](https://github.com/ReneeBuildsTech/keycloak-iam-lab) | Upstream — keycloak-iam-lab establishes the identity and realm foundation; pam-sim adds privileged credential layer |
-| okta-aws-siem-stage2 | [ReneeBuildsTech/okta-aws-siem-stage2](https://github.com/ReneeBuildsTech/okta-aws-siem-stage2) | Future integration — `vault-audit.log` ships to shared S3 data lake (okta-aws-siem-stage2) for cross-platform correlation |
+| okta-aws-siem-stage2 | [ReneeBuildsTech/okta-aws-siem-stage2](https://github.com/ReneeBuildsTech/okta-aws-siem-stage2) | Shared data lake. Its S3 bucket and Athena database now also hold pam-sim's Vault audit events (`source=pam-sim/`, from 2026-11-14). Cross-source queries aren't written yet |
 | grc-access-ai — Access Certification | [ReneeBuildsTech/grc-access-ai](https://github.com/ReneeBuildsTech/grc-access-ai) | Conceptual peer — grc-access-ai certifies identity access; pam-sim vaults and rotates privileged credentials |
 
 - **Author:** [ReneeBuilds.com](https://reneebuilds.com)

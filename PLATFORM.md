@@ -104,7 +104,7 @@ Enterprise equivalent: Microsoft Entra ID, Okta, or any OIDC/SAML identity provi
 ### pam-sim (Complete)
 **Privileged credential protection and rotation.**
 
-Simulates a CyberArk-equivalent Privileged Access Management environment using HashiCorp Vault with KV secrets engine, AppRole authentication, Ansible-automated credential rotation, TLS-secured API endpoints, SHA-256 tamper-evident audit logs, and a Flask audit dashboard. Replaces static root tokens and hardcoded credentials with scoped, time-bound machine identities.
+pam-sim vaults and rotates a privileged Linux service-account credential with HashiCorp Vault. AppRole machine identity replaces the root token in its scripts and playbooks; Ansible and Python rotate the password, a `script`-based proxy records the text of sessions routed through it, and a SHA-256 checksum after each rotation flags edits to `rotation.log`. A Flask dashboard reads the audit logs. The original build runs on one RHEL 10 host; a k3s build runs Vault on raft storage with AWS KMS auto-unseal. In the k3s build, Vault's audit events ship hourly to the shared S3 data lake, and nothing alerts on them yet.
 
 Key controls: PCI DSS Req 7, 8, 10. SOX Section 404 — financial system credential lifecycle. NIST 800-53 AC-6, IA-5, AU-9, AU-14. HIPAA Technical Safeguards — TLS transport encryption.
 

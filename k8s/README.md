@@ -129,6 +129,8 @@ if this cluster is ever EKS.
 
 ## AWS KMS key — not yet created
 
+*Superseded: the key exists and the cluster has auto-unsealed with it since Wave 1 was applied (see the correction at the top of this file).*
+
 `aws/kms-vault-unseal/create-kms-key.sh` writes the `aws kms create-key`
 / `create-alias` calls but **was not run against real AWS this pass**. A
 KMS CMK is a real, billed resource with a mandatory 7–30 day deletion
