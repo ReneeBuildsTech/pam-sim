@@ -36,7 +36,7 @@ ReneeBuilds Identity & Compliance Platform builds that connected system from the
 │  (Who gets access and how?)     (How are privileged             │
 │  OIDC · SAML · JML automation   credentials protected?)         │
 │  PostgreSQL audit pipeline      HashiCorp Vault · AppRole       │
-│  51 compliance controls         Ansible automation · TLS        │
+│  52 compliance controls         Ansible automation · TLS        │
 └────────────────────────┬────────────────────┬───────────────────┘
                          │                    │
                          ▼                    ▼
@@ -45,8 +45,9 @@ ReneeBuilds Identity & Compliance Platform builds that connected system from the
 │                                                                 │
 │           AWS S3  ·  Amazon Athena  ·  AWS SNS                  │
 │                                                                 │
-│   source=keycloak/   source=pam-sim/   source=iam-auditor/      │
-│   source=okta/       source=grc-cert/  source=compliance-mon/   │
+│   source=mcig_governance/   source=pam-sim/                     │
+│   source=iam-auditor/       source=okta/                        │
+│   source=cloudtrail/        source=compliance-monitor/          │
 └───────────────────────────────┬─────────────────────────────────┘
                                 │
                ┌────────────────┴─────────────────┐
@@ -108,7 +109,7 @@ pam-sim vaults and rotates a privileged Linux service-account credential with Ha
 
 Key controls: PCI DSS Req 7, 8, 10. SOX Section 404 — financial system credential lifecycle. NIST 800-53 AC-6, IA-5, AU-9, AU-14. HIPAA Technical Safeguards — TLS transport encryption.
 
-Enterprise equivalent: CyberArk EPV, BeyondTrust Password Safe, or any enterprise PAM platform managing privileged account rotation in financial or healthcare infrastructure.
+Enterprise equivalent: the credential-vaulting and rotation tier of a PAM platform such as CyberArk EPV or BeyondTrust Password Safe.
 
 ---
 
@@ -137,7 +138,7 @@ Enterprise equivalent: Splunk ES, Microsoft Sentinel, or Okta's native ThreatIns
 ### iam-auditor-ai (Complete)
 **Static identity posture analysis.**
 
-Audits AWS IAM policies for least-privilege violations — wildcard actions, missing MFA conditions, stale credentials, privilege escalation paths — before any event fires. Uses an async job engine to decouple scan execution from the browser request path, eliminating timeout failures on large AWS accounts. AI-generated risk narratives via Amazon Bedrock (Claude Haiku 3.5) with Guardrails enforcement. CRITICAL findings publish to the okta-aws-siem SNS topic for unified alerting. Findings written to `source=iam-auditor/` in the shared S3 data lake.
+Audits AWS IAM policies for least-privilege violations — wildcard actions, missing MFA conditions, stale credentials, privilege escalation paths — before any event fires. Uses an async job engine to decouple scan execution from the browser request path, eliminating timeout failures on large AWS accounts. AI-generated risk narratives via Amazon Bedrock (Claude Sonnet 4.6) with Guardrails enforcement. CRITICAL findings publish to the okta-aws-siem SNS topic for unified alerting. Findings written to `source=iam-auditor/` in the shared S3 data lake.
 
 Key controls: PCI DSS Req 7.2, 8.2. NIST CSF ID.AM-3, PR.AC-1. NIST 800-53 AC-6, IA-5, AC-2. SOX ITGC — access control evidence.
 
@@ -229,7 +230,7 @@ Enterprise equivalent: an API gateway or zero-trust proxy that applies per-ident
 | Data | PostgreSQL 16, SQLite, CSV audit reports |
 | Automation | Python 3.12, python-keycloak, hvac, boto3, Ansible playbooks |
 | Security | TLS (RSA-4096 CA, RSA-2048 server), SHA-256 tamper evidence, SELinux |
-| Web | Flask, JavaScript polling, Bedrock Claude Haiku 3.5 |
+| Web | Flask, JavaScript polling, Bedrock Claude Sonnet 4.6 |
 | Compliance | PCI DSS v4.0, NIST 800-53 r5, NIST CSF, SOX ITGC, ISO 27001:2022, HIPAA, CIS Benchmarks |
 
 ---
