@@ -43,7 +43,7 @@ This document maps every Security+ SY0-701 exam domain to its corresponding impl
 | 3.3 Secure infrastructure — Identity and access management | Full Vault PAM stack | Credential vaulting, AppRole machine identity, policy-based access control, automated rotation, and session auditing implement complete IAM architecture |
 | 3.3 Secure infrastructure — Certificate management | TLS PKI infrastructure | CA lifecycle, certificate signing, SAN configuration, private key permissions (chmod 600), and `.gitignore` exclusion documented and implemented |
 | 3.4 Resilience — Redundancy | `start_pam_sim.sh` | Automated environment recovery script restores Vault, unseals, and starts Flask dashboard; idempotent execution handles already-running services |
-| 3.4 Resilience — Backups | `vault-init.txt` (chmod 600) | Unseal keys stored securely with restricted permissions; recovery procedure documented in session journal |
+| 3.4 Resilience — Backups | `vault-init.txt` (chmod 600) | Unseal keys stored securely with restricted permissions; unseal on restart is scripted in `scripts/start_pam_sim.sh` |
 
 ---
 

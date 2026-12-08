@@ -407,8 +407,6 @@ pam-sim/
 ├── SECURITY.md                         # Scope, disclaimer, and vulnerability-reporting process
 ├── SECURITY_PLUS.md                    # CompTIA Security+ SY0-701 domain mapping
 ├── PLATFORM.md                         # ReneeBuilds platform architecture overview
-├── SESSION_1_JOURNAL.md                # Build log — session 1
-├── SESSION_2_JOURNAL.md                # Build log — session 2
 ├── CHANGELOG.md                        # Release history
 ├── LICENSE.md                          # MIT license
 ├── .env.example                        # Environment variable template

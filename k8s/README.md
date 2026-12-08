@@ -33,7 +33,7 @@ k8s/
 │   ├── 00-serviceaccount-rbac.yaml    # injector SA + webhook-patch ClusterRole
 │   ├── 01-deployment.yaml             # hashicorp/vault-k8s Deployment + Service
 │   └── 02-mutatingwebhookconfiguration.yaml
-├── vault-provision/                # greenfield IaC — see "Greenfield provisioning" below
+├── vault-provision/                # greenfield IaC — see "Reproducing this from scratch" below
 │   ├── 00-init-vault.sh            # NOT chained into provision-all.sh — see below
 │   ├── 01-enable-audit.sh
 │   ├── 02-enable-kv-engine.sh
@@ -74,7 +74,7 @@ from prior knowledge. Full tag history pulled at build time showed:
 - `latest` tag resolves to the same digest as `2.0.4`/`2.0` as of this check
 
 **Flag: this is a major version jump, not a patch update.** Every prior
-build artifact in this repo (SESSION_2_JOURNAL.md's AppRole commands,
+build artifact in this repo (the AppRole commands from the original build,
 COMPLIANCE.md, THREAT_MODEL.md) was written against the Vault 1.x line.
 This build has no training-data knowledge of Vault 2.0's actual breaking
 changes (2.0.0 released after this assistant's knowledge cutoff), so a

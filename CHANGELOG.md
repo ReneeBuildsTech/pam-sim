@@ -28,7 +28,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 ### Added — Wave 1: K8s + Vault (Agent Injector) + Prometheus + Grafana (build pass only)
 - `k8s/vault/` — Vault StatefulSet on raft integrated storage (single node this wave) with a PVC, replacing the single-node `file` storage backend for the K8s target; pinned to `hashicorp/vault:2.0.4` (current stable verified live against Docker Hub's registry, 2026-08-17 — a major version jump from the 1.x line this repo's other docs were written against, flagged in `k8s/README.md`)
 - `k8s/vault/01-configmap.yaml` — AWS KMS auto-unseal (`seal "awskms"`), eliminating the `vault-init.txt` manual-unseal dependency for the K8s target
-- `k8s/vault-provision/` — codifies what were previously one-off, uncommitted `vault write`/`vault audit enable`/`vault policy write` commands (recorded only in SESSION_2_JOURNAL.md) as real, idempotent scripts: AppRole role provisioning, audit device enablement, KV engine mount, policy loading, and Kubernetes auth method setup
+- `k8s/vault-provision/` — codifies what were previously one-off, uncommitted `vault write`/`vault audit enable`/`vault policy write` commands (recorded only in personal build notes) as real, idempotent scripts: AppRole role provisioning, audit device enablement, KV engine mount, policy loading, and Kubernetes auth method setup
 - `k8s/vault-injector/` — Vault Agent Injector (`hashicorp/vault-k8s:1.7.6`) manifests, required for the Injector pattern to function at all per the Kubernetes auth method it depends on
 - `k8s/rotation-cronjob/` — containerized `rotate_password.py` for K8s; `PAM_SIM_TARGET=k8s` skips the OS-level `sudo chpasswd` call (no pod equivalent), Vault-side rotation logic unchanged; pushes `pam_sim_rotation_total` to a Pushgateway for the Grafana panel
 - `k8s/audit/audit-policy.yaml` — Kubernetes API server audit policy capturing `kubectl exec`/`attach`/`portforward` events, as the explicit, disclosed-as-lighter-capability replacement for `session_proxy.sh` in the K8s target (session_proxy.sh's SSH+keystroke approach does not translate to pods and was not adapted)
@@ -56,7 +56,6 @@ This project follows [Semantic Versioning](https://semver.org/).
 - TLS certificates — RSA-4096 self-signed CA (`ca.key`, `ca.crt`); RSA-2048 server cert (`vault.key`, `vault.crt`) with SAN (`DNS:localhost`, `IP:127.0.0.1`); `chmod 600` on private keys
 - Flask audit dashboard (`web/app.py`) — credential retrieval log, rotation history, session audit display; reads audit logs only; never exposes secret material to UI layer; HTTPS on `:5000`
 - `svc-deploy` Linux service account — `/sbin/nologin` shell; no interactive login; managed via `useradd`
-- `SESSION_1_JOURNAL.md` and `SESSION_2_JOURNAL.md` — complete build logs with dependency resolution, issue troubleshooting, and milestone timestamps
 - `COMPLIANCE.md` — 44 controls mapped across PCI DSS v4.0 (10), SOX ITGC (6), NIST SP 800-53 r5 (14), ISO 27001:2022 (8), HIPAA Security Rule (6)
 - `SECURITY_PLUS.md` — CompTIA Security+ SY0-701 domain mapping
 - `PLATFORM.md` — ReneeBuilds platform architecture overview

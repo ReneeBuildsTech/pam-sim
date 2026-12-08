@@ -1,8 +1,8 @@
 #!/bin/bash
 # 05-setup-approle.sh — codifies the AppRole role that was previously only
-# a one-off `vault write` sequence recorded in SESSION_2_JOURNAL.md, never
+# a one-off `vault write` sequence run by hand during the original build, never
 # committed as a script. Values below are
-# copied verbatim from that journal entry (token_ttl=20m, token_max_ttl=30m,
+# copied verbatim from those original commands (token_ttl=20m, token_max_ttl=30m,
 # token_num_uses=10, secret_id_ttl=10m, -wrap-ttl=120s), matching every TTL
 # the root README/COMPLIANCE.md/THREAT_MODEL.md already document and assume
 # is true.

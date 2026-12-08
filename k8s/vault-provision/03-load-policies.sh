@@ -1,5 +1,5 @@
 #!/bin/bash
-# 02-load-policies.sh — loads policies/*.hcl (already committed at the repo
+# 03-load-policies.sh — loads policies/*.hcl (already committed at the repo
 # root, written for the host-based build) into this Vault instance. Another
 # gap the pre-scope-session audit found: the HCL files existed and were
 # accurate, but nothing ever ran `vault policy write` — it was done by hand
